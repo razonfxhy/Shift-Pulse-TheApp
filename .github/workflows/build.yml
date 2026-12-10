@@ -32,6 +32,9 @@ jobs:
             gradle assembleDebug
           fi
 
+      - name: Verify APK Signature
+        run: keytool -printcert -jarfile app/build/outputs/apk/debug/*.apk | grep SHA1
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
