@@ -15,11 +15,6 @@ val PlusJakartaSansFontFamily = FontFamily(
     Font(R.font.plus_jakarta_sans, FontWeight.Bold)
 )
 
-val JetBrainsMonoFontFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
-    Font(R.font.jetbrains_mono, FontWeight.Bold)
-)
-
 val ShiftPulseTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
@@ -31,22 +26,28 @@ val ShiftPulseTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
         letterSpacing = (-0.25).sp
     ),
     titleLarge = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp
+        fontWeight = FontWeight.Bold,
+        fontSize = 19.sp,
+        lineHeight = 25.sp
     ),
     titleMedium = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = PlusJakartaSansFontFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
     ),
     bodyLarge = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
@@ -60,39 +61,46 @@ val ShiftPulseTypography = Typography(
         fontSize = 13.sp,
         lineHeight = 19.sp
     ),
+    bodySmall = TextStyle(
+        fontFamily = PlusJakartaSansFontFamily,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    ),
     labelLarge = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.sp
     ),
     labelMedium = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.3.sp
+        letterSpacing = 0.1.sp
     ),
     labelSmall = TextStyle(
         fontFamily = PlusJakartaSansFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.4.sp
+        letterSpacing = 0.2.sp
     )
 )
 
 val TabularHeroNumberStyle = TextStyle(
-    fontFamily = JetBrainsMonoFontFamily,
+    fontFamily = PlusJakartaSansFontFamily,
     fontWeight = FontWeight.Bold,
     fontSize = 32.sp,
     lineHeight = 38.sp,
+    letterSpacing = (-0.5).sp,
     fontFeatureSettings = "tnum"
 )
 
 val TabularMetricStyle = TextStyle(
-    fontFamily = JetBrainsMonoFontFamily,
+    fontFamily = PlusJakartaSansFontFamily,
     fontWeight = FontWeight.Bold,
     fontSize = 18.sp,
     lineHeight = 24.sp,
@@ -100,8 +108,8 @@ val TabularMetricStyle = TextStyle(
 )
 
 val TabularSmallStyle = TextStyle(
-    fontFamily = JetBrainsMonoFontFamily,
-    fontWeight = FontWeight.Medium,
+    fontFamily = PlusJakartaSansFontFamily,
+    fontWeight = FontWeight.SemiBold,
     fontSize = 13.sp,
     lineHeight = 18.sp,
     fontFeatureSettings = "tnum"

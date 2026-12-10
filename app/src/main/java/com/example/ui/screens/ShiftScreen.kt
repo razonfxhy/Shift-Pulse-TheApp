@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,12 +55,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.DeliveryOrder
 import com.example.model.Formatters
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.ui.components.EmptyShiftCard
+import com.example.ui.components.FoodiSectionDivider
 import com.example.ui.components.KpiTile
 import com.example.ui.components.OrderRowCard
 import com.example.ui.components.PlatformBadge
@@ -89,19 +91,20 @@ fun ShiftScreen(
     }
 
     val displayedOrders = remember(activeSummary, data.orders) {
-        activeSummary?.orders ?: data.orders.take(8)
+        activeSummary?.orders ?: data.orders.take(10)
     }
 
     Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(bottom = 14.dp)
         ) {
             item(key = "shift_telemetry_card", contentType = "hero_card") {
                 if (activeSummary != null) {
@@ -116,6 +119,7 @@ fun ShiftScreen(
                         hasAnyShift = data.shifts.isNotEmpty(),
                         metricsHourlyCents = data.metrics.hourlyAverageCents,
                         metricsTotalCents = data.metrics.totalEarningsCents,
+                        todayEarnedCents = data.todayEarnedCents,
                         onStartShift = onStartShiftClick,
                         onLogPastShift = onLogPastShiftClick,
                         onLogOrder = { onAddOrderClick(data.shifts.firstOrNull()?.id) }
@@ -125,61 +129,74 @@ fun ShiftScreen(
 
             item(key = "quick_metrics_row", contentType = "kpi_row") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     KpiTile(
-                        label = "7D Hourly Avg",
-                        value = Formatters.formatHourlyCents(data.metrics.hourlyAverageCents),
-                        accentColor = semanticColors.basePay,
-                        subtitle = "${Formatters.formatHoursDecimal(data.metrics.totalHoursWorked)} logged",
+                        label = "7D Hourly Avg • ${Formatters.formatHoursDecimal(data.metrics.totalHoursWorked)}",
+                        value = Formatters.formatHourlyTk(data.metrics.hourlyAverageCents),
+                        accentColor = MaterialTheme.colorScheme.onSurface,
+                        containerColor = semanticColors.emeraldSoft,
                         modifier = Modifier.weight(1f)
                     )
                     KpiTile(
-                        label = "7D Tips + Quests",
-                        value = Formatters.formatCents(data.metrics.totalTipsCents + data.metrics.totalQuestBonusCents),
-                        accentColor = semanticColors.tipGold,
-                        subtitle = "${data.metrics.totalOrders} orders",
+                        label = "7D Tips & Quests • ${data.metrics.totalOrders} drops",
+                        value = Formatters.formatTk(data.metrics.totalTipsCents + data.metrics.totalQuestBonusCents),
+                        accentColor = MaterialTheme.colorScheme.onSurface,
+                        containerColor = semanticColors.peachSoft,
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
 
+            item(key = "band_1", contentType = "band") {
+                FoodiSectionDivider()
+            }
+
             item(key = "orders_header", contentType = "section_header") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
                         Text(
-                            text = if (activeSummary != null) "Current Shift Orders" else "Recent Orders & Tips",
+                            text = if (activeSummary != null) "Current Shift Deliveries (${displayedOrders.size})" else "Recent Deliveries (${displayedOrders.size})",
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
                             text = if (activeSummary != null) {
-                                "${displayedOrders.size} drops in this shift"
+                                "Drops completed during this live shift"
                             } else {
-                                "Latest deliveries across your shifts"
+                                "Latest orders & tips across shifts"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (data.shifts.isNotEmpty()) {
                         OutlinedButton(
                             onClick = { onAddOrderClick(activeSummary?.shift?.id ?: data.shifts.firstOrNull()?.id) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("header_log_order_button")
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, semanticColors.subtleBorder),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(38.dp)
+                                .testTag("header_log_order_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.log_order))
+                            Text(stringResource(R.string.log_order), style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -187,40 +204,45 @@ fun ShiftScreen(
 
             if (displayedOrders.isEmpty()) {
                 item(key = "orders_empty", contentType = "empty_card") {
-                    EmptyShiftCard(
-                        title = if (activeSummary != null) "Ready for your first drop" else "No deliveries logged yet",
-                        subtitle = if (activeSummary != null) {
-                            "Tap Log Order to record base pay and customer tips in ৳ for this shift."
-                        } else {
-                            "Start a live shift or log a missed shift period to track your hourly ৳ average."
-                        },
-                        actionLabel = if (activeSummary != null) stringResource(R.string.log_order) else stringResource(R.string.start_shift),
-                        onAction = {
-                            if (activeSummary != null) {
-                                onAddOrderClick(activeSummary.shift.id)
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        EmptyShiftCard(
+                            title = if (activeSummary != null) "Ready for your first drop" else "No deliveries logged yet",
+                            subtitle = if (activeSummary != null) {
+                                "Tap Log Order to record base fare and customer tips in TK for this shift."
                             } else {
-                                onStartShiftClick()
+                                "Go online with a live shift or log a missed shift period to track your hourly TK average."
+                            },
+                            actionLabel = if (activeSummary != null) stringResource(R.string.log_order) else stringResource(R.string.start_shift),
+                            onAction = {
+                                if (activeSummary != null) {
+                                    onAddOrderClick(activeSummary.shift.id)
+                                } else {
+                                    onStartShiftClick()
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             } else {
-                items(
+                itemsIndexed(
                     items = displayedOrders,
-                    key = { it.id },
-                    contentType = { "order_row" }
-                ) { order ->
-                    OrderRowCard(
-                        order = order,
-                        onEdit = { onEditOrderClick(order) },
-                        onDelete = { onDeleteOrderClick(order) },
-                        modifier = Modifier.animateItem()
-                    )
+                    key = { _, order -> order.id },
+                    contentType = { _, _ -> "order_row" }
+                ) { index, order ->
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        OrderRowCard(
+                            order = order,
+                            isLatest = index == 0,
+                            onEdit = { onEditOrderClick(order) },
+                            onDelete = { onDeleteOrderClick(order) },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
                 }
             }
 
             item(key = "bottom_spacer", contentType = "spacer") {
-                Spacer(modifier = Modifier.height(72.dp))
+                Spacer(modifier = Modifier.height(76.dp))
             }
         }
     }
@@ -240,29 +262,34 @@ private fun ActiveShiftHeroCard(
             delay(1000L)
         }
     }
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val cardGradient = remember(semanticColors.livePulse, surfaceColor) {
-        Brush.linearGradient(
-            colors = listOf(
-                semanticColors.livePulse.copy(alpha = 0.14f),
-                surfaceColor
-            )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
+        Brush.verticalGradient(
+            colors = listOf(semanticColors.headerOrangeDeep, primaryColor)
         )
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = surfaceColor),
-        border = BorderStroke(1.5.dp, semanticColors.livePulse.copy(alpha = 0.55f)),
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(cardGradient)
-                .padding(18.dp)
+                .height(106.dp)
+                .background(headerBrush)
+        )
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.6f)),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -272,18 +299,29 @@ private fun ActiveShiftHeroCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        LivePulseDot(color = semanticColors.livePulse)
-                        Text(
-                            text = "LIVE SHIFT",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = semanticColors.livePulse,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Surface(
+                            color = semanticColors.emeraldSoft,
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                LivePulseDot(color = semanticColors.basePay)
+                                Text(
+                                    text = "ONLINE • LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = semanticColors.basePay,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         PlatformBadge(platform = summary.shift.platform)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         LiveTimerText(
                             startedAtMillis = summary.shift.startedAtMillis,
@@ -292,7 +330,7 @@ private fun ActiveShiftHeroCard(
                         IconButton(
                             onClick = onEditShift,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(40.dp)
                                 .testTag("edit_active_shift_button")
                         ) {
                             Icon(
@@ -312,24 +350,24 @@ private fun ActiveShiftHeroCard(
                 ) {
                     Column {
                         Text(
-                            text = "Current Hourly Avg",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Live Hourly Average",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         LiveHourlyAvgText(
                             summary = summary,
                             nowMillisState = nowMillisState,
-                            color = semanticColors.livePulse
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "Shift Total",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Shift Earned",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = Formatters.formatCents(summary.totalEarnedCents),
+                            text = Formatters.formatTk(summary.totalEarnedCents),
                             style = TabularMetricStyle,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -348,12 +386,12 @@ private fun ActiveShiftHeroCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            Text("Base Pay", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(Formatters.formatCents(summary.totalBasePayCents), style = TabularSmallStyle, color = MaterialTheme.colorScheme.onSurface)
+                            Text("Net Fare", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(Formatters.formatTk(summary.totalBasePayCents), style = TabularSmallStyle, color = MaterialTheme.colorScheme.onSurface)
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Tips", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(Formatters.formatCents(summary.totalTipCents), style = TabularSmallStyle, color = semanticColors.tipGold)
+                            Text(Formatters.formatTk(summary.totalTipCents), style = TabularSmallStyle, color = MaterialTheme.colorScheme.primary)
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("Started", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -368,7 +406,7 @@ private fun ActiveShiftHeroCard(
                 ) {
                     Button(
                         onClick = onAddOrder,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(26.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -376,11 +414,11 @@ private fun ActiveShiftHeroCard(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Log Order")
+                        Text("Log Order", fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = onEndShift,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(26.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.7f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier
@@ -411,7 +449,7 @@ private fun LivePulseDot(color: Color) {
     )
     Box(
         modifier = Modifier
-            .size(10.dp)
+            .size(8.dp)
             .graphicsLayer { alpha = pulseAlpha.value }
             .background(color, CircleShape)
     )
@@ -438,8 +476,8 @@ private fun LiveHourlyAvgText(
 ) {
     val hourlyCents = summary.hourlyRateCents(nowMillisState.value)
     Text(
-        text = Formatters.formatHourlyCents(hourlyCents),
-        style = TabularHeroNumberStyle,
+        text = Formatters.formatHourlyTk(hourlyCents),
+        style = TabularHeroNumberStyle.copy(fontSize = 30.sp),
         color = color
     )
 }
@@ -449,90 +487,129 @@ private fun IdleShiftHeroCard(
     hasAnyShift: Boolean,
     metricsHourlyCents: Long,
     metricsTotalCents: Long,
+    todayEarnedCents: Long,
     onStartShift: () -> Unit,
     onLogPastShift: () -> Unit,
     onLogOrder: () -> Unit
 ) {
     val semanticColors = LocalShiftPulseColors.current
     val primaryColor = MaterialTheme.colorScheme.primary
-    val surfaceColor = MaterialTheme.colorScheme.surface
-    val cardGradient = remember(primaryColor, surfaceColor) {
-        Brush.linearGradient(
-            colors = listOf(
-                primaryColor.copy(alpha = 0.12f),
-                surfaceColor
-            )
+    val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
+        Brush.verticalGradient(
+            colors = listOf(semanticColors.headerOrangeDeep, primaryColor)
         )
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = surfaceColor),
-        border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.7f)),
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(cardGradient)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "No Active Shift",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = if (hasAnyShift) {
-                    "Your 7-day average is ${Formatters.formatHourlyCents(metricsHourlyCents)} (${Formatters.formatCents(metricsTotalCents)} earned)."
-                } else {
-                    "Clock in to start tracking your live hourly average, tips, and quests."
-                },
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+                .height(92.dp)
+                .background(headerBrush)
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.6f)),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = semanticColors.cardElevated,
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = "OFF DUTY",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    if (todayEarnedCents > 0L) {
+                        Text(
+                            text = "Today ${Formatters.formatTk(todayEarnedCents)}",
+                            style = TabularSmallStyle,
+                            color = semanticColors.basePay
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (hasAnyShift) {
+                        "7-day average ${Formatters.formatHourlyTk(metricsHourlyCents)} (${Formatters.formatTk(metricsTotalCents)} net)"
+                    } else {
+                        "Go online to start tracking your live TK/hr average, tips, and quests."
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
                 Button(
                     onClick = onStartShift,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(26.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .height(48.dp)
                         .testTag("start_live_shift_button")
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Start Shift")
+                    Text("Go Online • Start Shift", fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(
-                    onClick = onLogPastShift,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("log_past_shift_button")
-                ) {
-                    Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Missed Shift")
-                }
-            }
 
-            AnimatedVisibility(visible = hasAnyShift) {
-                OutlinedButton(
-                    onClick = onLogOrder,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("idle_log_order_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Add Order to Recent Shift")
+                    Button(
+                        onClick = onLogPastShift,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = semanticColors.peachSoft,
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .testTag("log_past_shift_button")
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Missed Shift", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+
+                    if (hasAnyShift) {
+                        OutlinedButton(
+                            onClick = onLogOrder,
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, semanticColors.subtleBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("idle_log_order_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Log Order", maxLines = 1)
+                        }
+                    }
                 }
             }
         }

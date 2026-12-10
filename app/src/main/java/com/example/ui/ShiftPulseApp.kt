@@ -21,24 +21,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.EmojiEvents
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.LocalShipping
-import androidx.compose.material.icons.outlined.Savings
+import androidx.compose.material.icons.outlined.TwoWheeler
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.EmojiEvents
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.LocalShipping
-import androidx.compose.material.icons.rounded.Savings
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -69,6 +75,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
@@ -144,20 +151,20 @@ private val TopDestinations = listOf(
     NavDestinationItem(
         route = ROUTE_SHIFT,
         labelRes = R.string.nav_shift,
-        selectedIcon = Icons.Rounded.LocalShipping,
-        unselectedIcon = Icons.Outlined.LocalShipping
+        selectedIcon = Icons.Rounded.DonutLarge,
+        unselectedIcon = Icons.Outlined.DonutLarge
     ),
     NavDestinationItem(
         route = ROUTE_DASHBOARD,
         labelRes = R.string.nav_dashboard,
-        selectedIcon = Icons.Rounded.Analytics,
-        unselectedIcon = Icons.Outlined.Analytics
+        selectedIcon = Icons.Rounded.BarChart,
+        unselectedIcon = Icons.Outlined.BarChart
     ),
     NavDestinationItem(
         route = ROUTE_RESERVE,
         labelRes = R.string.nav_reserve,
-        selectedIcon = Icons.Rounded.Savings,
-        unselectedIcon = Icons.Outlined.Savings
+        selectedIcon = Icons.Rounded.AccountBalanceWallet,
+        unselectedIcon = Icons.Outlined.AccountBalanceWallet
     ),
     NavDestinationItem(
         route = ROUTE_QUESTS,
@@ -168,8 +175,8 @@ private val TopDestinations = listOf(
     NavDestinationItem(
         route = ROUTE_HISTORY,
         labelRes = R.string.nav_history,
-        selectedIcon = Icons.Rounded.History,
-        unselectedIcon = Icons.Outlined.History
+        selectedIcon = Icons.Rounded.TwoWheeler,
+        unselectedIcon = Icons.Outlined.TwoWheeler
     )
 )
 
@@ -240,10 +247,23 @@ private fun AuthenticatedShiftPulseShell(
     val snackbarHostState = remember { SnackbarHostState() }
     val semanticColors = LocalShiftPulseColors.current
     val context = LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val isOrangeHeader = currentRoute == ROUTE_SHIFT || currentRoute == ROUTE_RESERVE || currentRoute == ROUTE_HISTORY
+    if (!view.isInEditMode) {
+        androidx.compose.runtime.SideEffect {
+            val window = (view.context as? android.app.Activity)?.window
+            if (window != null) {
+                val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !isDarkThemeActive && !isOrangeHeader
+                controller.isAppearanceLightNavigationBars = !isDarkThemeActive
+            }
+        }
+    }
 
     var containerWidthPx by remember { mutableIntStateOf(0) }
     val useRail = remember(containerWidthPx, density) {
@@ -334,110 +354,175 @@ private fun AuthenticatedShiftPulseShell(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
+                val isOrangeHeader = currentRoute == ROUTE_SHIFT || currentRoute == ROUTE_RESERVE || currentRoute == ROUTE_HISTORY
+                val barBgColor = when (currentRoute) {
+                    ROUTE_SHIFT, ROUTE_RESERVE -> semanticColors.headerOrangeDeep
+                    ROUTE_HISTORY -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.background
+                }
+                val barContentColor = if (isOrangeHeader) Color.White else MaterialTheme.colorScheme.onBackground
+                val circleBtnBg = if (isOrangeHeader) {
+                    Color.White.copy(alpha = 0.2f)
+                } else {
+                    semanticColors.cardElevated
+                }
+                val screenTitle = when (currentRoute) {
+                    ROUTE_SHIFT -> "Rider Status"
+                    ROUTE_DASHBOARD -> "Lifetime earnings"
+                    ROUTE_RESERVE -> "Wallet"
+                    ROUTE_QUESTS -> "Quest Details"
+                    ROUTE_HISTORY -> "History"
+                    else -> stringResource(R.string.app_name)
+                }
+
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
+                        containerColor = barBgColor,
+                        titleContentColor = barContentColor
                     ),
+                    navigationIcon = {
+                        Box(
+                            modifier = Modifier.padding(start = 12.dp, end = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                color = circleBtnBg,
+                                shape = CircleShape,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { showAccountDialog = true },
+                                    modifier = Modifier.testTag("header_drawer_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Menu,
+                                        contentDescription = stringResource(R.string.cd_account_menu),
+                                        tint = barContentColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    },
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = stringResource(R.string.app_name),
+                                text = screenTitle,
                                 style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = barContentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "Foodi BD",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                            Surface(
-                                color = semanticColors.basePay.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(8.dp)
+                                color = if (isOrangeHeader) Color.White.copy(alpha = 0.2f) else semanticColors.emeraldSoft,
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.CloudDone,
                                         contentDescription = null,
-                                        tint = semanticColors.basePay,
-                                        modifier = Modifier.size(14.dp)
+                                        tint = if (isOrangeHeader) Color.White else semanticColors.basePay,
+                                        modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = "Synced",
+                                        text = "Foodi BD",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = semanticColors.basePay
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isOrangeHeader) Color.White else semanticColors.basePay
                                     )
                                 }
                             }
                         }
                     },
                     actions = {
-                        IconButton(
-                            onClick = onToggleTheme,
+                        Surface(
+                            color = circleBtnBg,
+                            shape = CircleShape,
                             modifier = Modifier
-                                .size(48.dp)
-                                .testTag("theme_toggle_button")
+                                .padding(end = 6.dp)
+                                .size(38.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isDarkThemeActive) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                contentDescription = if (isDarkThemeActive) "Switch to Light Theme" else "Switch to Dark Theme",
-                                tint = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            IconButton(
+                                onClick = onToggleTheme,
+                                modifier = Modifier.testTag("theme_toggle_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isDarkThemeActive) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = if (isDarkThemeActive) "Switch to Light Theme" else "Switch to Dark Theme",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
-                        IconButton(
-                            onClick = { showAccountDialog = true },
+                        Surface(
+                            color = circleBtnBg,
+                            shape = CircleShape,
                             modifier = Modifier
-                                .size(48.dp)
-                                .testTag("account_menu_button")
+                                .padding(end = 12.dp)
+                                .size(38.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccountCircle,
-                                contentDescription = stringResource(R.string.cd_account_menu),
-                                tint = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.size(28.dp)
-                            )
+                            IconButton(
+                                onClick = { showAccountDialog = true },
+                                modifier = Modifier.testTag("account_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = stringResource(R.string.cd_account_menu),
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 )
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        TopDestinations.forEachIndexed { index, item ->
-                            val selected = currentPage == index
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateToPage(index) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(item.labelRes),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_${item.route}")
+                    Column {
+                        HorizontalDivider(color = semanticColors.subtleBorder)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
+                            val navColors = NavigationBarItemDefaults.colors(
+                                indicatorColor = Color.Transparent,
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            TopDestinations.forEachIndexed { index, item ->
+                                val selected = currentPage == index
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateToPage(index) },
+                                    colors = navColors,
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = stringResource(item.labelRes)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(item.labelRes),
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("nav_${item.route}")
+                                )
+                            }
                         }
                     }
                 }
@@ -472,6 +557,7 @@ private fun AuthenticatedShiftPulseShell(
                                 }
                             }
                         },
+                        shape = CircleShape,
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.testTag("primary_fab")
@@ -500,11 +586,19 @@ private fun AuthenticatedShiftPulseShell(
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         Spacer(modifier = Modifier.height(12.dp))
+                        val railColors = NavigationRailItemDefaults.colors(
+                            indicatorColor = semanticColors.peachSoft,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         TopDestinations.forEachIndexed { index, item ->
                             val selected = currentPage == index
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateToPage(index) },
+                                colors = railColors,
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
@@ -514,6 +608,7 @@ private fun AuthenticatedShiftPulseShell(
                                 label = {
                                     Text(
                                         text = stringResource(item.labelRes),
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
                                         softWrap = false,
                                         overflow = TextOverflow.Ellipsis
@@ -683,6 +778,9 @@ private fun AuthenticatedShiftPulseShell(
                                         selectedPlatformFilter = selectedPlatformFilter,
                                         onSelectPlatformFilter = { selectedPlatformFilter = it },
                                         onSelectFilterPreset = { viewModel.setFilterPreset(it) },
+                                        onSelectCustomDayRange = { startMs, endMs ->
+                                            viewModel.setCustomFilterRange(startMs, endMs)
+                                        },
                                         onOpenCustomFilter = { showCustomTimeFilterDialog = true },
                                         onOpenExportPdf = { showExportPdfDialog = true },
                                         onLogPastShiftClick = {

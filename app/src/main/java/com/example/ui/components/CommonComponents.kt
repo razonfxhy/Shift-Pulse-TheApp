@@ -2,7 +2,9 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -55,6 +58,17 @@ import com.example.ui.theme.TabularMetricStyle
 import com.example.ui.theme.TabularSmallStyle
 
 @Composable
+fun FoodiSectionDivider(modifier: Modifier = Modifier) {
+    val semanticColors = LocalShiftPulseColors.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(8.dp)
+            .background(semanticColors.sectionBand)
+    )
+}
+
+@Composable
 fun PlatformBadge(
     platform: String,
     modifier: Modifier = Modifier
@@ -65,12 +79,16 @@ fun PlatformBadge(
         platform.contains("Foodpanda", ignoreCase = true) -> Color(0xFFD70F64)
         platform.contains("Pathao", ignoreCase = true) -> semanticColors.tipGold
         platform.contains("Shohoz", ignoreCase = true) -> semanticColors.basePay
-        else -> semanticColors.questCyan
+        else -> semanticColors.infoBlue
+    }
+    val badgeBg = if (platform.contains("Foodi", ignoreCase = true)) {
+        semanticColors.peachSoft
+    } else {
+        badgeColor.copy(alpha = 0.12f)
     }
 
     Surface(
-        color = badgeColor.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.34f)),
+        color = badgeBg,
         shape = RoundedCornerShape(8.dp),
         modifier = modifier
     ) {
@@ -79,7 +97,7 @@ fun PlatformBadge(
             style = MaterialTheme.typography.labelSmall,
             color = badgeColor,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
 }
@@ -88,38 +106,38 @@ fun PlatformBadge(
 fun KpiTile(
     label: String,
     value: String,
-    accentColor: Color,
+    accentColor: Color = MaterialTheme.colorScheme.onSurface,
     subtitle: String? = null,
+    containerColor: Color? = null,
     modifier: Modifier = Modifier
 ) {
     val semanticColors = LocalShiftPulseColors.current
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.75f)),
-        shape = RoundedCornerShape(18.dp),
+    Surface(
+        color = containerColor ?: semanticColors.cardElevated,
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.height(6.dp))
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
             Text(
                 text = value,
                 style = TabularMetricStyle,
                 color = accentColor,
                 maxLines = 1
             )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             if (subtitle != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -133,97 +151,131 @@ fun OrderRowCard(
     order: DeliveryOrder,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    isLatest: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val semanticColors = LocalShiftPulseColors.current
-    val tipPercent = if (order.totalCents > 0) {
-        ((order.tipCents * 100.0) / order.totalCents).toInt()
-    } else {
-        0
-    }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.7f)),
-        shape = RoundedCornerShape(16.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, semanticColors.subtleBorder),
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 12.dp, top = 11.dp, bottom = 11.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .background(semanticColors.emeraldSoft, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = semanticColors.basePay,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = order.merchantName,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    PlatformBadge(platform = order.platform)
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Base ${Formatters.formatCents(order.basePayCents)}",
-                        style = TabularSmallStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "Tip ${Formatters.formatCents(order.tipCents)} ($tipPercent%)",
-                        style = TabularSmallStyle,
-                        color = semanticColors.tipGold
-                    )
+                    if (isLatest) {
+                        Surface(
+                            color = semanticColors.peachSoft,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Latest",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (!order.platform.equals("Foodi", ignoreCase = true)) {
+                        PlatformBadge(platform = order.platform)
+                    }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = Formatters.formatDateTime(order.completedAtMillis),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Delivered at ${Formatters.formatTimePadded(order.completedAtMillis)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Fare ${Formatters.formatTk(order.basePayCents)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (order.tipCents > 0L) {
+                        Text(
+                            text = "Tip ${Formatters.formatTk(order.tipCents)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
 
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = Formatters.formatCents(order.totalCents),
-                    style = TabularMetricStyle,
-                    color = semanticColors.basePay
+                    text = Formatters.formatTk(order.totalCents),
+                    style = TabularSmallStyle,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(end = 8.dp)
                 )
                 Row {
                     IconButton(
                         onClick = onEdit,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("edit_order_${order.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = stringResource(R.string.cd_edit_item),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("delete_order_${order.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = stringResource(R.string.cd_delete_item),
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -242,9 +294,8 @@ fun EmptyShiftCard(
 ) {
     val semanticColors = LocalShiftPulseColors.current
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.7f)),
-        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = semanticColors.cardElevated),
+        shape = RoundedCornerShape(16.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -259,8 +310,8 @@ fun EmptyShiftCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(144.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .height(136.dp)
+                    .clip(RoundedCornerShape(12.dp))
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
@@ -278,10 +329,13 @@ fun EmptyShiftCard(
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
                     onClick = onAction,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.testTag("empty_state_action_button")
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("empty_state_action_button")
                 ) {
-                    Text(text = actionLabel)
+                    Text(text = actionLabel, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -306,7 +360,7 @@ fun AccountSyncDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = semanticColors.peachSoft,
                     shape = CircleShape
                 ) {
                     Icon(
@@ -319,7 +373,7 @@ fun AccountSyncDialog(
                     )
                 }
                 Text(
-                    text = "Account & Appearance",
+                    text = "Rider Account & Theme",
                     style = MaterialTheme.typography.titleLarge
                 )
             }
@@ -340,7 +394,7 @@ fun AccountSyncDialog(
                 )
 
                 Text(
-                    text = "App Theme",
+                    text = "App Appearance",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -369,7 +423,7 @@ fun AccountSyncDialog(
                 }
 
                 Surface(
-                    color = semanticColors.basePay.copy(alpha = 0.14f),
+                    color = semanticColors.emeraldSoft,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {

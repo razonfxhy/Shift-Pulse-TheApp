@@ -18,7 +18,7 @@ enum class ThemeMode(val label: String) {
 
     companion object {
         fun fromRaw(raw: String?): ThemeMode {
-            return entries.firstOrNull { it.name == raw } ?: SYSTEM
+            return entries.firstOrNull { it.name == raw } ?: LIGHT
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,8 +18,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -28,9 +30,9 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,25 +49,32 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.DeliveryOrder
 import com.example.model.DeliveryPlatform
+import com.example.model.FoodiDailyQuestSpec
 import com.example.model.Formatters
+import com.example.model.MetricsCalculator
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.model.TimeFilterPreset
 import com.example.ui.components.EmptyShiftCard
+import com.example.ui.components.KpiTile
 import com.example.ui.components.OrderRowCard
 import com.example.ui.components.PlatformBadge
-import com.example.ui.components.TimeFilterBar
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularMetricStyle
 import com.example.ui.theme.TabularSmallStyle
 import com.example.viewmodel.ShiftPulseDashboardData
+import java.util.Calendar
 
 @Composable
 fun HistoryScreen(
@@ -73,6 +82,7 @@ fun HistoryScreen(
     selectedPlatformFilter: String,
     onSelectPlatformFilter: (String) -> Unit,
     onSelectFilterPreset: (TimeFilterPreset) -> Unit,
+    onSelectCustomDayRange: (startMillis: Long, endMillis: Long) -> Unit,
     onOpenCustomFilter: () -> Unit,
     onOpenExportPdf: () -> Unit,
     onLogPastShiftClick: () -> Unit,
@@ -83,9 +93,40 @@ fun HistoryScreen(
     onDeleteShiftClick: (ShiftSummary) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semanticColors = LocalShiftPulseColors.current
+    val haptic = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
     val expandedShiftIds = remember { mutableStateMapOf<String, Boolean>() }
     val nowMillis = remember(data.filteredShiftSummaries) { System.currentTimeMillis() }
+
+    val todayStartMillis = remember(nowMillis) { MetricsCalculator.startOfDayMillis(nowMillis) }
+    val stripDays = remember(todayStartMillis) {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = todayStartMillis
+        cal.add(Calendar.DAY_OF_YEAR, -6)
+        List(7) {
+            val ms = cal.timeInMillis
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            ms
+        }
+    }
+
+    val activeStripDayStart = remember(data.dateTimeFilter, todayStartMillis) {
+        when (data.dateTimeFilter.preset) {
+            TimeFilterPreset.TODAY -> todayStartMillis
+            TimeFilterPreset.YESTERDAY -> todayStartMillis - 86_400_000L
+            TimeFilterPreset.CUSTOM -> {
+                val sDay = MetricsCalculator.startOfDayMillis(data.dateTimeFilter.customStartMillis)
+                val eDay = MetricsCalculator.startOfDayMillis(data.dateTimeFilter.customEndMillis)
+                if (sDay == eDay) sDay else null
+            }
+            else -> null
+        }
+    }
+
+    val headerMonthLabel = remember(activeStripDayStart, todayStartMillis) {
+        Formatters.formatMonthYear(activeStripDayStart ?: todayStartMillis)
+    }
 
     val filteredSummaries = remember(data.filteredShiftSummaries, selectedPlatformFilter, searchQuery) {
         val q = searchQuery.trim()
@@ -117,6 +158,12 @@ fun HistoryScreen(
     val totalFilteredOrders = remember(filteredSummaries) {
         filteredSummaries.sumOf { it.orders.size }
     }
+    val totalFilteredTipsCents = remember(filteredSummaries) {
+        filteredSummaries.sumOf { it.totalTipCents }
+    }
+    val totalFilteredBaseCents = remember(filteredSummaries) {
+        filteredSummaries.sumOf { it.totalBasePayCents }
+    }
 
     val filteredCompletedQuests = remember(data.filteredClaimedQuests, selectedPlatformFilter, searchQuery) {
         val q = searchQuery.trim()
@@ -129,54 +176,199 @@ fun HistoryScreen(
         }
     }
 
+    val newestOrderId = remember(filteredSummaries) {
+        filteredSummaries.flatMap { it.orders }.maxByOrNull { it.completedAtMillis }?.id
+    }
+
     Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item(key = "history_header", contentType = "header") {
+            // 1. Month Dropdown + "Today" Orange Link + PDF & Missed Shift (Screenshot 4)
+            item(key = "history_month_bar", contentType = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenCustomFilter)
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("open_custom_filter_button")
+                    ) {
                         Text(
-                            text = "Shift & Order History",
+                            text = headerMonthLabel,
                             style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground
                         )
-                        Text(
-                            text = "${filteredSummaries.size} shifts • $totalFilteredOrders orders shown",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Choose date range",
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    OutlinedButton(
-                        onClick = onLogPastShiftClick,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("history_log_past_shift_button")
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Missed Shift")
+                        Text(
+                            text = "Today",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectFilterPreset(TimeFilterPreset.TODAY)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .testTag("history_today_btn")
+                        )
+                        Surface(
+                            color = semanticColors.peachSoft,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .clickable(onClick = onOpenExportPdf)
+                                .testTag("export_pdf_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureAsPdf,
+                                contentDescription = "Export PDF",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .padding(7.dp)
+                                    .size(18.dp)
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onLogPastShiftClick,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, semanticColors.subtleBorder),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("history_log_past_shift_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Shift", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
 
-            item(key = "history_time_filter", contentType = "filter_bar") {
-                TimeFilterBar(
-                    filter = data.dateTimeFilter,
-                    onSelectPreset = onSelectFilterPreset,
-                    onOpenCustomFilter = onOpenCustomFilter,
-                    onOpenExportPdf = onOpenExportPdf
-                )
+            // 2. Horizontal 7-Day Calendar Strip (Exact Screenshot 4 Day Boxes)
+            item(key = "history_day_strip", contentType = "day_strip") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    stripDays.forEach { dayMs ->
+                        val isSelected = activeStripDayStart == dayMs
+                        val letter = Formatters.formatWeekdayShort(dayMs).firstOrNull()?.toString() ?: ""
+                        val dayNum = Formatters.formatDayOfMonth(dayMs)
+
+                        Surface(
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            border = if (isSelected) null else BorderStroke(1.dp, semanticColors.subtleBorder),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val dayStart = FoodiDailyQuestSpec.dayStartMillis(dayMs)
+                                    val dayEnd = FoodiDailyQuestSpec.dayEndMillis(dayStart)
+                                    onSelectCustomDayRange(dayStart, dayEnd)
+                                }
+                                .testTag("history_day_chip_$dayNum")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = letter,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = dayNum,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Soft Mint & Peach Summary Stat Boxes (Exact Screenshot 4 Colors!)
+            item(key = "history_summary_tiles", contentType = "kpi_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    KpiTile(
+                        label = "Deliveries • ${filteredSummaries.size} shifts",
+                        value = "$totalFilteredOrders",
+                        accentColor = MaterialTheme.colorScheme.onSurface,
+                        containerColor = semanticColors.emeraldSoft,
+                        modifier = Modifier.weight(1f)
+                    )
+                    KpiTile(
+                        label = "Tips • Fare ${Formatters.formatTk(totalFilteredBaseCents)}",
+                        value = Formatters.formatTk(totalFilteredTipsCents),
+                        accentColor = MaterialTheme.colorScheme.onSurface,
+                        containerColor = semanticColors.peachSoft,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 4. Filter Range Chips + Search + Platform Filters
+            item(key = "history_range_chips", contentType = "range_chips") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TimeFilterPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = data.dateTimeFilter.preset == preset && activeStripDayStart == null ||
+                                (preset == TimeFilterPreset.TODAY && activeStripDayStart == todayStartMillis),
+                            onClick = {
+                                if (preset == TimeFilterPreset.CUSTOM) {
+                                    onOpenCustomFilter()
+                                } else {
+                                    onSelectFilterPreset(preset)
+                                }
+                            },
+                            label = { Text(preset.label) },
+                            modifier = Modifier.testTag("time_filter_chip_${preset.name.lowercase()}")
+                        )
+                    }
+                }
             }
 
             item(key = "history_search_box", contentType = "search_bar") {
@@ -195,7 +387,7 @@ fun HistoryScreen(
                         }
                     } else null,
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("history_search_input")
@@ -212,7 +404,7 @@ fun HistoryScreen(
                     FilterChip(
                         selected = selectedPlatformFilter == "All",
                         onClick = { onSelectPlatformFilter("All") },
-                        label = { Text("All") }
+                        label = { Text("All Platforms") }
                     )
                     DeliveryPlatform.entries.forEach { platform ->
                         FilterChip(
@@ -224,14 +416,24 @@ fun HistoryScreen(
                 }
             }
 
+            item(key = "all_deliveries_heading", contentType = "sub_header") {
+                Text(
+                    text = "All Deliveries ($totalFilteredOrders)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+
             if (filteredSummaries.isEmpty() && filteredCompletedQuests.isEmpty()) {
                 item(key = "history_empty", contentType = "empty_card") {
                     EmptyShiftCard(
-                        title = if (data.shifts.isEmpty()) "No shifts recorded" else "No matching shifts in filter",
+                        title = if (data.shifts.isEmpty()) "No shifts recorded" else "No deliveries in this filter",
                         subtitle = if (data.shifts.isEmpty()) {
-                            "Log a missed shift period or start a live shift to build your cloud-synced earnings history."
+                            "Log a missed shift period or start a live shift to build your cloud-synced history."
                         } else {
-                            "Try widening your Date & Time filter or clearing the search text."
+                            "Tap another day above, switch to 7D/All, or clear search."
                         },
                         actionLabel = stringResource(R.string.log_past_shift),
                         onAction = onLogPastShiftClick
@@ -239,7 +441,7 @@ fun HistoryScreen(
                 }
             } else {
                 filteredSummaries.forEachIndexed { index, summary ->
-                    val defaultExpanded = index < 2 || summary.shift.status == ShiftRecord.STATUS_ACTIVE || searchQuery.isNotBlank()
+                    val defaultExpanded = index < 3 || summary.shift.status == ShiftRecord.STATUS_ACTIVE || searchQuery.isNotBlank()
                     val isExpanded = expandedShiftIds[summary.shift.id] ?: defaultExpanded
 
                     item(key = "shift_hdr_${summary.shift.id}", contentType = "shift_header") {
@@ -257,16 +459,16 @@ fun HistoryScreen(
                     }
 
                     if (isExpanded && summary.orders.isNotEmpty()) {
-                        items(
+                        itemsIndexed(
                             items = summary.orders,
-                            key = { "hist_order_${it.id}" },
-                            contentType = { "order_row" }
-                        ) { order ->
+                            key = { _, order -> "hist_order_${order.id}" },
+                            contentType = { _, _ -> "order_row" }
+                        ) { _, order ->
                             OrderRowCard(
                                 order = order,
+                                isLatest = order.id == newestOrderId,
                                 onEdit = { onEditOrderClick(order) },
-                                onDelete = { onDeleteOrderClick(order) },
-                                modifier = Modifier.padding(start = 10.dp)
+                                onDelete = { onDeleteOrderClick(order) }
                             )
                         }
                     }
@@ -285,27 +487,26 @@ fun HistoryScreen(
                             Text(
                                 text = "Completed Quests (${filteredCompletedQuests.size})",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = LocalShiftPulseColors.current.basePay,
+                                color = semanticColors.basePay,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "+${Formatters.formatCents(questSum)}",
+                                text = "+${Formatters.formatTk(questSum)}",
                                 style = TabularSmallStyle,
-                                color = LocalShiftPulseColors.current.basePay,
+                                color = semanticColors.basePay,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
-                    items(
+                    itemsIndexed(
                         items = filteredCompletedQuests,
-                        key = { "hist_quest_${it.id}" },
-                        contentType = { "hist_quest_row" }
-                    ) { quest ->
-                        val semanticColors = LocalShiftPulseColors.current
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, semanticColors.basePay.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(16.dp),
+                        key = { _, q -> "hist_quest_${q.id}" },
+                        contentType = { _, _ -> "hist_quest_row" }
+                    ) { _, quest ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, semanticColors.subtleBorder),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -320,12 +521,19 @@ fun HistoryScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.EmojiEvents,
-                                        contentDescription = null,
-                                        tint = semanticColors.basePay,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(semanticColors.emeraldSoft, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.EmojiEvents,
+                                            contentDescription = null,
+                                            tint = semanticColors.basePay,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = quest.title,
@@ -346,7 +554,7 @@ fun HistoryScreen(
                                     }
                                 }
                                 Text(
-                                    text = "+${Formatters.formatCents(quest.bonusAmountCents)}",
+                                    text = "+${Formatters.formatTk(quest.bonusAmountCents)}",
                                     style = TabularMetricStyle,
                                     color = semanticColors.basePay,
                                     fontWeight = FontWeight.Bold
@@ -358,7 +566,7 @@ fun HistoryScreen(
             }
 
             item(key = "bottom_spacer", contentType = "spacer") {
-                Spacer(modifier = Modifier.height(72.dp))
+                Spacer(modifier = Modifier.height(76.dp))
             }
         }
     }
@@ -379,20 +587,16 @@ private fun ShiftHistoryHeaderCard(
     val durationMs = summary.shift.durationMillis(nowMillis)
     val hourlyCents = summary.hourlyRateCents(nowMillis)
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            1.dp,
-            if (isLive) semanticColors.livePulse.copy(alpha = 0.5f) else semanticColors.subtleBorder.copy(alpha = 0.7f)
-        ),
-        shape = RoundedCornerShape(18.dp),
+    Surface(
+        color = semanticColors.cardElevated,
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggleExpand)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -402,49 +606,51 @@ private fun ShiftHistoryHeaderCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PlatformBadge(platform = summary.shift.platform)
                         if (isLive) {
                             Surface(
-                                color = semanticColors.livePulse.copy(alpha = 0.16f),
+                                color = semanticColors.peachSoft,
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
                                     text = "LIVE",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = semanticColors.livePulse,
+                                    color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                             }
                         }
+                        Text(
+                            text = "${Formatters.formatDateShort(summary.shift.startedAtMillis)} • ${Formatters.formatShiftWindow(summary.shift)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${Formatters.formatDateShort(summary.shift.startedAtMillis)} • ${Formatters.formatShiftWindow(summary.shift)} (${Formatters.formatDurationCompact(durationMs)})",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     if (summary.shift.notes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = summary.shift.notes,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = Formatters.formatCents(summary.totalEarnedCents),
-                        style = TabularMetricStyle,
+                        text = Formatters.formatTk(summary.totalEarnedCents),
+                        style = TabularSmallStyle.copy(fontSize = 15.sp),
+                        fontWeight = FontWeight.Bold,
                         color = semanticColors.basePay
                     )
                     Text(
-                        text = Formatters.formatHourlyCents(hourlyCents),
-                        style = TabularSmallStyle,
-                        color = semanticColors.tipGold
+                        text = "${Formatters.formatHourlyTk(hourlyCents)} • ${Formatters.formatDurationCompact(durationMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -468,7 +674,7 @@ private fun ShiftHistoryHeaderCard(
                         )
                     }
                     Text(
-                        text = "${summary.orders.size} orders • Base ${Formatters.formatCents(summary.totalBasePayCents)} • Tips ${Formatters.formatCents(summary.totalTipCents)}",
+                        text = "${summary.orders.size} drops • Fare ${Formatters.formatTk(summary.totalBasePayCents)} • Tip ${Formatters.formatTk(summary.totalTipCents)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -476,38 +682,41 @@ private fun ShiftHistoryHeaderCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = onAddOrder,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("add_order_shift_${summary.shift.id}")
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, semanticColors.subtleBorder),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .height(32.dp)
+                            .testTag("add_order_shift_${summary.shift.id}")
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Order", style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text("Order", style = MaterialTheme.typography.labelSmall)
                     }
                     IconButton(
                         onClick = onEditShift,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(38.dp)
                             .testTag("edit_shift_${summary.shift.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
                             contentDescription = stringResource(R.string.cd_edit_item),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     IconButton(
                         onClick = onDeleteShift,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(38.dp)
                             .testTag("delete_shift_${summary.shift.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = stringResource(R.string.cd_delete_item),
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }

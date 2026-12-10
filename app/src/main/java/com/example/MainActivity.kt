@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val themeStore = remember(applicationContext) { ThemePreferenceStore(applicationContext) }
-            val themeMode by themeStore.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+            val themeMode by themeStore.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.LIGHT)
             val systemDark = isSystemInDarkTheme()
             val isDarkActive = when (themeMode) {
                 ThemeMode.SYSTEM -> systemDark

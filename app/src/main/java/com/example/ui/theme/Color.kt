@@ -2,43 +2,55 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Midnight Carbon & Foodi Coral (Dark Theme)
-val ObsidianBg = Color(0xFF0B0F17)
-val SlateSurface = Color(0xFF121824)
-val SlateSurfaceElevated = Color(0xFF1A2334)
-val SlateOutline = Color(0xFF28354B)
+// =====================================================================
+// Foodi Rider Official Palette — Crisp White, Blaze Orange & Emerald
+// =====================================================================
 
-val FoodiCrimson = Color(0xFFFF3B5C)
-val FoodiCrimsonDark = Color(0xFF4B1020)
-val FoodiCrimsonSoft = Color(0xFFFFD6DF)
+// Primary Foodi Signature Brand Accents
+val FoodiBlazeOrange = Color(0xFFFF5500)
+val FoodiBurntOrange = Color(0xFFC43B00)
+val FoodiOrangeDarkAccent = Color(0xFFFF6B1A)
 
-val BengalEmerald = Color(0xFF22D3A0)
-val AmberGold = Color(0xFFFBBF24)
-val AmberGoldDark = Color(0xFF472C00)
+val FoodiPeachContainer = Color(0xFFFDECE4)
+val FoodiPeachSoft = Color(0xFFFFF3EC)
+val FoodiPeachDarkContainer = Color(0xFF3A1B0C)
 
-val SkyCyan = Color(0xFF38BDF8)
-val SkyCyanDark = Color(0xFF0B354D)
+// Progress, Completion & Positive Earnings
+val FoodiEmerald = Color(0xFF008A3E)
+val FoodiEmeraldSoft = Color(0xFFEAF7EE)
+val FoodiEmeraldDark = Color(0xFF16C165)
+val FoodiEmeraldDarkSoft = Color(0xFF0E2B1C)
 
-val CoralError = Color(0xFFFB7185)
-val CoralErrorDark = Color(0xFF4C0519)
+// Info / Ongoing Status Badge
+val FoodiInfoBlue = Color(0xFF1D64D8)
+val FoodiInfoBlueSoft = Color(0xFFEBF2FF)
+val FoodiInfoBlueDark = Color(0xFF60A5FA)
+val FoodiInfoBlueDarkSoft = Color(0xFF142644)
 
-val TextPrimaryDark = Color(0xFFF3F6FC)
-val TextSecondaryDark = Color(0xFF9AA8C0)
+// Warm Amber / Tips Accent
+val FoodiAmberTip = Color(0xFFE58500)
+val FoodiAmberTipDark = Color(0xFFFBBF24)
 
-// Airy Alabaster & Foodi Coral (Light Theme)
-val LightBg = Color(0xFFF5F7FB)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceElevated = Color(0xFFEEF2F8)
-val LightOutline = Color(0xFFDCE3EE)
+// Alert / Destructive
+val FoodiAlertRed = Color(0xFFD91E2A)
+val FoodiAlertRedSoft = Color(0xFFFFF5F5)
+val FoodiAlertRedDark = Color(0xFFFB7185)
+val FoodiAlertRedDarkSoft = Color(0xFF3E0F16)
 
-val FoodiRedLight = Color(0xFFE11D48)
-val FoodiRedContainerLight = Color(0xFFFFE4E9)
-val BengalEmeraldLight = Color(0xFF059669)
-val AmberPrimaryLight = Color(0xFFD97706)
-val AmberContainerLight = Color(0xFFFEF3C7)
-val CyanPrimaryLight = Color(0xFF0284C7)
-val CyanContainerLight = Color(0xFFE0F2FE)
-val CoralErrorLight = Color(0xFFBE123C)
+// Light Theme Neutrals (Foodi Rider Idle Screen Fidelity)
+val FoodiLightBg = Color(0xFFFFFFFF)
+val FoodiLightSurface = Color(0xFFFFFFFF)
+val FoodiLightMutedTile = Color(0xFFF5F6F8)
+val FoodiLightSectionBand = Color(0xFFF2F3F6)
+val FoodiLightBorder = Color(0xFFE8EAEE)
+val FoodiTextPrimaryLight = Color(0xFF141416)
+val FoodiTextSecondaryLight = Color(0xFF6B7280)
 
-val TextPrimaryLight = Color(0xFF0F172A)
-val TextSecondaryLight = Color(0xFF526075)
+// Dark Theme Neutrals (Sleek Night-Riding Variant)
+val FoodiDarkBg = Color(0xFF0E1015)
+val FoodiDarkSurface = Color(0xFF161920)
+val FoodiDarkMutedTile = Color(0xFF1F242E)
+val FoodiDarkSectionBand = Color(0xFF080A0D)
+val FoodiDarkBorder = Color(0xFF2B313E)
+val FoodiTextPrimaryDark = Color(0xFFF3F4F6)
+val FoodiTextSecondaryDark = Color(0xFF9CA3AF)

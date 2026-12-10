@@ -342,9 +342,15 @@ object Formatters {
     private val wholeFormat = ThreadLocal.withInitial { NumberFormat.getIntegerInstance(Locale.US) }
     private val decimalFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.00") }
     private val timeFormat = ThreadLocal.withInitial { SimpleDateFormat("h:mm a", Locale.US) }
+    private val timeZeroPadFormat = ThreadLocal.withInitial { SimpleDateFormat("hh:mm a", Locale.US) }
     private val dateTimeFormat = ThreadLocal.withInitial { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
     private val dateShortFormat = ThreadLocal.withInitial { SimpleDateFormat("MMM d", Locale.US) }
+    private val dayMonthShortFormat = ThreadLocal.withInitial { SimpleDateFormat("dd MMM", Locale.US) }
+    private val monthYearFormat = ThreadLocal.withInitial { SimpleDateFormat("MMMM yyyy", Locale.US) }
+    private val weekdayShortFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE", Locale.US) }
+    private val dayNumFormat = ThreadLocal.withInitial { SimpleDateFormat("d", Locale.US) }
     private val dateFullFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE, MMM d, yyyy", Locale.US) }
+    private val questBannerDateFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE, MMM d", Locale.US) }
 
     fun formatCents(subunits: Long): String {
         return if (subunits % 100L == 0L) {
@@ -354,8 +360,22 @@ object Formatters {
         }
     }
 
+    fun formatTk(subunits: Long): String {
+        val absVal = kotlin.math.abs(subunits)
+        val formatted = if (absVal % 100L == 0L) {
+            "TK ${wholeFormat.get()!!.format(absVal / 100L)}"
+        } else {
+            "TK ${decimalFormat.get()!!.format(absVal / 100.0)}"
+        }
+        return if (subunits < 0L) "-$formatted" else formatted
+    }
+
     fun formatHourlyCents(subunitsPerHour: Long): String {
         return "${formatCents(subunitsPerHour)}/hr"
+    }
+
+    fun formatHourlyTk(subunitsPerHour: Long): String {
+        return "${formatTk(subunitsPerHour)}/hr"
     }
 
     fun formatInputAmount(subunits: Long): String {
@@ -393,12 +413,36 @@ object Formatters {
         return timeFormat.get()!!.format(Date(millis))
     }
 
+    fun formatTimePadded(millis: Long): String {
+        return timeZeroPadFormat.get()!!.format(Date(millis))
+    }
+
     fun formatDateTime(millis: Long): String {
         return dateTimeFormat.get()!!.format(Date(millis))
     }
 
     fun formatDateShort(millis: Long): String {
         return dateShortFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatDayMonthShort(millis: Long): String {
+        return dayMonthShortFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatMonthYear(millis: Long): String {
+        return monthYearFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatWeekdayShort(millis: Long): String {
+        return weekdayShortFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatDayOfMonth(millis: Long): String {
+        return dayNumFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatQuestBannerDate(millis: Long): String {
+        return questBannerDateFormat.get()!!.format(Date(millis))
     }
 
     fun formatDateFull(millis: Long): String {

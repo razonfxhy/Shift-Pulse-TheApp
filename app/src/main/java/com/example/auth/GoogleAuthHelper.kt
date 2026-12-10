@@ -368,7 +368,7 @@ fun AuthScreen(
                         )
                     },
                     enabled = !isSigningIn,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(26.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -410,10 +410,9 @@ private fun AuthFeatureRow(
     subtitle: String
 ) {
     val semanticColors = LocalShiftPulseColors.current
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.6f)),
-        shape = RoundedCornerShape(16.dp),
+    Surface(
+        color = semanticColors.cardElevated,
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -422,7 +421,7 @@ private fun AuthFeatureRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Surface(
-                color = tint.copy(alpha = 0.14f),
+                color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Icon(

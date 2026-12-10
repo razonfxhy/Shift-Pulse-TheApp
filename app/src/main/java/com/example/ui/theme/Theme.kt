@@ -25,89 +25,115 @@ data class ShiftPulseSemanticColors(
     val questCyan: Color,
     val livePulse: Color,
     val cardElevated: Color,
-    val subtleBorder: Color
-)
-
-private val DarkSemanticColors = ShiftPulseSemanticColors(
-    basePay = BengalEmerald,
-    tipGold = AmberGold,
-    questCyan = SkyCyan,
-    livePulse = FoodiCrimson,
-    cardElevated = SlateSurfaceElevated,
-    subtleBorder = SlateOutline
+    val subtleBorder: Color,
+    val sectionBand: Color,
+    val peachSoft: Color,
+    val emeraldSoft: Color,
+    val infoBlue: Color,
+    val infoBlueSoft: Color,
+    val alertRedSoft: Color,
+    val headerOrangeDeep: Color,
+    val isDark: Boolean
 )
 
 private val LightSemanticColors = ShiftPulseSemanticColors(
-    basePay = BengalEmeraldLight,
-    tipGold = AmberPrimaryLight,
-    questCyan = CyanPrimaryLight,
-    livePulse = FoodiRedLight,
-    cardElevated = LightSurfaceElevated,
-    subtleBorder = LightOutline
+    basePay = FoodiEmerald,
+    tipGold = FoodiAmberTip,
+    questCyan = FoodiInfoBlue,
+    livePulse = FoodiBlazeOrange,
+    cardElevated = FoodiLightMutedTile,
+    subtleBorder = FoodiLightBorder,
+    sectionBand = FoodiLightSectionBand,
+    peachSoft = FoodiPeachContainer,
+    emeraldSoft = FoodiEmeraldSoft,
+    infoBlue = FoodiInfoBlue,
+    infoBlueSoft = FoodiInfoBlueSoft,
+    alertRedSoft = FoodiAlertRedSoft,
+    headerOrangeDeep = FoodiBurntOrange,
+    isDark = false
 )
 
-val LocalShiftPulseColors = staticCompositionLocalOf { DarkSemanticColors }
-
-private val DarkColorScheme = darkColorScheme(
-    primary = FoodiCrimson,
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = FoodiCrimsonDark,
-    onPrimaryContainer = FoodiCrimsonSoft,
-    secondary = AmberGold,
-    onSecondary = Color(0xFF2D1B00),
-    secondaryContainer = AmberGoldDark,
-    onSecondaryContainer = Color(0xFFFFE4A8),
-    tertiary = SkyCyan,
-    onTertiary = Color(0xFF002436),
-    tertiaryContainer = SkyCyanDark,
-    onTertiaryContainer = Color(0xFFBAE6FD),
-    background = ObsidianBg,
-    onBackground = TextPrimaryDark,
-    surface = SlateSurface,
-    onSurface = TextPrimaryDark,
-    surfaceVariant = SlateSurfaceElevated,
-    onSurfaceVariant = TextSecondaryDark,
-    outline = SlateOutline,
-    error = CoralError,
-    onError = Color(0xFF3F0010),
-    errorContainer = CoralErrorDark,
-    onErrorContainer = Color(0xFFFFD6DC)
+private val DarkSemanticColors = ShiftPulseSemanticColors(
+    basePay = FoodiEmeraldDark,
+    tipGold = FoodiAmberTipDark,
+    questCyan = FoodiInfoBlueDark,
+    livePulse = FoodiOrangeDarkAccent,
+    cardElevated = FoodiDarkMutedTile,
+    subtleBorder = FoodiDarkBorder,
+    sectionBand = FoodiDarkSectionBand,
+    peachSoft = FoodiPeachDarkContainer,
+    emeraldSoft = FoodiEmeraldDarkSoft,
+    infoBlue = FoodiInfoBlueDark,
+    infoBlueSoft = FoodiInfoBlueDarkSoft,
+    alertRedSoft = FoodiAlertRedDarkSoft,
+    headerOrangeDeep = Color(0xFF9A2D00),
+    isDark = true
 )
+
+val LocalShiftPulseColors = staticCompositionLocalOf { LightSemanticColors }
 
 private val LightColorScheme = lightColorScheme(
-    primary = FoodiRedLight,
+    primary = FoodiBlazeOrange,
     onPrimary = Color.White,
-    primaryContainer = FoodiRedContainerLight,
-    onPrimaryContainer = Color(0xFF6B0F26),
-    secondary = AmberPrimaryLight,
+    primaryContainer = FoodiPeachContainer,
+    onPrimaryContainer = FoodiBlazeOrange,
+    secondary = FoodiEmerald,
     onSecondary = Color.White,
-    secondaryContainer = AmberContainerLight,
-    onSecondaryContainer = Color(0xFF451A03),
-    tertiary = CyanPrimaryLight,
+    secondaryContainer = FoodiEmeraldSoft,
+    onSecondaryContainer = FoodiEmerald,
+    tertiary = FoodiInfoBlue,
     onTertiary = Color.White,
-    tertiaryContainer = CyanContainerLight,
-    onTertiaryContainer = Color(0xFF075985),
-    background = LightBg,
-    onBackground = TextPrimaryLight,
-    surface = LightSurface,
-    onSurface = TextPrimaryLight,
-    surfaceVariant = LightSurfaceElevated,
-    onSurfaceVariant = TextSecondaryLight,
-    outline = LightOutline,
-    error = CoralErrorLight,
-    onError = Color.White
+    tertiaryContainer = FoodiInfoBlueSoft,
+    onTertiaryContainer = FoodiInfoBlue,
+    background = FoodiLightBg,
+    onBackground = FoodiTextPrimaryLight,
+    surface = FoodiLightSurface,
+    onSurface = FoodiTextPrimaryLight,
+    surfaceVariant = FoodiLightMutedTile,
+    onSurfaceVariant = FoodiTextSecondaryLight,
+    outline = FoodiLightBorder,
+    error = FoodiAlertRed,
+    onError = Color.White,
+    errorContainer = FoodiAlertRedSoft,
+    onErrorContainer = FoodiAlertRed
+)
+
+private val DarkColorScheme = darkColorScheme(
+    primary = FoodiOrangeDarkAccent,
+    onPrimary = Color.White,
+    primaryContainer = FoodiPeachDarkContainer,
+    onPrimaryContainer = Color(0xFFFFB68D),
+    secondary = FoodiEmeraldDark,
+    onSecondary = Color(0xFF002110),
+    secondaryContainer = FoodiEmeraldDarkSoft,
+    onSecondaryContainer = Color(0xFF86EFAC),
+    tertiary = FoodiInfoBlueDark,
+    onTertiary = Color(0xFF002446),
+    tertiaryContainer = FoodiInfoBlueDarkSoft,
+    onTertiaryContainer = Color(0xFFBFDBFE),
+    background = FoodiDarkBg,
+    onBackground = FoodiTextPrimaryDark,
+    surface = FoodiDarkSurface,
+    onSurface = FoodiTextPrimaryDark,
+    surfaceVariant = FoodiDarkMutedTile,
+    onSurfaceVariant = FoodiTextSecondaryDark,
+    outline = FoodiDarkBorder,
+    error = FoodiAlertRedDark,
+    onError = Color(0xFF3F0010),
+    errorContainer = FoodiAlertRedDarkSoft,
+    onErrorContainer = Color(0xFFFFD6DC)
 )
 
 private val ShiftPulseShapes = Shapes(
     small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable
 fun ShiftPulseTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    themeMode: ThemeMode = ThemeMode.LIGHT,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
