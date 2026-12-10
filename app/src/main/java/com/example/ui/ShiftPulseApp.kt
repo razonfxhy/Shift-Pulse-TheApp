@@ -1,10 +1,11 @@
 package com.example.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +18,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.LocalShipping
+import androidx.compose.material.icons.outlined.Savings
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Analytics
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +49,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -53,6 +59,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,12 +70,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -76,12 +86,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
@@ -108,10 +112,10 @@ import com.example.ui.components.ExportPdfDialog
 import com.example.ui.components.LogOrEditShiftDialog
 import com.example.ui.components.StartShiftDialog
 import com.example.ui.components.StoreOrEditVaultDialog
-import com.example.ui.components.VaultLedgerDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.QuestsScreen
+import com.example.ui.screens.ReserveScreen
 import com.example.ui.screens.ShiftScreen
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.viewmodel.ShiftPulseDashboardData
@@ -125,6 +129,7 @@ import kotlinx.coroutines.launch
 
 const val ROUTE_SHIFT = "shift"
 const val ROUTE_DASHBOARD = "dashboard"
+const val ROUTE_RESERVE = "reserve"
 const val ROUTE_QUESTS = "quests"
 const val ROUTE_HISTORY = "history"
 
@@ -147,6 +152,12 @@ private val TopDestinations = listOf(
         labelRes = R.string.nav_dashboard,
         selectedIcon = Icons.Rounded.Analytics,
         unselectedIcon = Icons.Outlined.Analytics
+    ),
+    NavDestinationItem(
+        route = ROUTE_RESERVE,
+        labelRes = R.string.nav_reserve,
+        selectedIcon = Icons.Rounded.Savings,
+        unselectedIcon = Icons.Outlined.Savings
     ),
     NavDestinationItem(
         route = ROUTE_QUESTS,
@@ -221,13 +232,16 @@ private fun AuthenticatedShiftPulseShell(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    val navController = rememberNavController()
-    val navBackStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = navBackStackEntry?.destination?.route ?: ROUTE_SHIFT
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { TopDestinations.size })
+    val currentPage by remember { derivedStateOf { pagerState.currentPage } }
+    val currentRoute by remember {
+        derivedStateOf { TopDestinations.getOrElse(pagerState.currentPage) { TopDestinations[0] }.route }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val semanticColors = LocalShiftPulseColors.current
     val context = LocalContext.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
@@ -254,7 +268,6 @@ private fun AuthenticatedShiftPulseShell(
     var showStoreOrEditVaultDialog by remember { mutableStateOf(false) }
     var editingVaultTransaction by remember { mutableStateOf<VaultTransaction?>(null) }
     var showDisburseVaultDialog by remember { mutableStateOf(false) }
-    var showVaultLedgerDialog by remember { mutableStateOf(false) }
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -266,8 +279,9 @@ private fun AuthenticatedShiftPulseShell(
                 val res = PdfReportExporter.writePdfToUri(context, uri, report)
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
-                    if (res.isSuccess) "PDF report saved!"
-                    else (res.exceptionOrNull()?.localizedMessage ?: "Failed to save PDF")
+                    message = if (res.isSuccess) "PDF report saved!"
+                    else (res.exceptionOrNull()?.localizedMessage ?: "Failed to save PDF"),
+                    duration = SnackbarDuration.Short
                 )
             }
         }
@@ -277,20 +291,33 @@ private fun AuthenticatedShiftPulseShell(
         statusMessage?.let { msg ->
             snackbarHostState.currentSnackbarData?.dismiss()
             viewModel.clearStatusMessage()
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
         }
     }
 
-    val navigateToRoute: (String) -> Unit = remember(navController) {
-        { route ->
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
+    val navigateToPage: (Int) -> Unit = remember(pagerState, scope, haptic) {
+        { pageIndex ->
+            if (pagerState.currentPage != pageIndex) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch {
+                    if (kotlin.math.abs(pagerState.currentPage - pageIndex) <= 1) {
+                        pagerState.animateScrollToPage(
+                            page = pageIndex,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        )
+                    } else {
+                        pagerState.scrollToPage(pageIndex)
+                    }
                 }
-                launchSingleTop = true
-                restoreState = true
             }
         }
+    }
+
+    BackHandler(enabled = currentPage != 0) {
+        navigateToPage(0)
     }
 
     Box(
@@ -390,20 +417,25 @@ private fun AuthenticatedShiftPulseShell(
             bottomBar = {
                 if (!useRail) {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        TopDestinations.forEach { item ->
-                            val selected = navBackStackEntry?.destination?.hierarchy?.any {
-                                it.route == item.route
-                            } == true
+                        TopDestinations.forEachIndexed { index, item ->
+                            val selected = currentPage == index
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { navigateToRoute(item.route) },
+                                onClick = { navigateToPage(index) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(item.labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${item.route}")
                             )
                         }
@@ -415,7 +447,12 @@ private fun AuthenticatedShiftPulseShell(
                 if (successData != null) {
                     FloatingActionButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             when (currentRoute) {
+                                ROUTE_RESERVE -> {
+                                    editingVaultTransaction = null
+                                    showStoreOrEditVaultDialog = true
+                                }
                                 ROUTE_QUESTS -> {
                                     editingQuest = null
                                     showAddOrEditQuestDialog = true
@@ -442,6 +479,7 @@ private fun AuthenticatedShiftPulseShell(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = when (currentRoute) {
+                                ROUTE_RESERVE -> "Store reserve entry"
                                 ROUTE_QUESTS -> stringResource(R.string.add_quest)
                                 ROUTE_HISTORY -> stringResource(R.string.log_past_shift)
                                 else -> stringResource(R.string.log_order)
@@ -462,20 +500,25 @@ private fun AuthenticatedShiftPulseShell(
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        TopDestinations.forEach { item ->
-                            val selected = navBackStackEntry?.destination?.hierarchy?.any {
-                                it.route == item.route
-                            } == true
+                        TopDestinations.forEachIndexed { index, item ->
+                            val selected = currentPage == index
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { navigateToRoute(item.route) },
+                                onClick = { navigateToPage(index) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(item.labelRes),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("rail_${item.route}")
                             )
                         }
@@ -532,138 +575,142 @@ private fun AuthenticatedShiftPulseShell(
 
                     is UiState.Success -> {
                         val data = state.data
-                        NavHost(
-                            navController = navController,
-                            startDestination = ROUTE_SHIFT,
-                            enterTransition = { EnterTransition.None },
-                            exitTransition = { ExitTransition.None },
-                            popEnterTransition = { EnterTransition.None },
-                            popExitTransition = { ExitTransition.None },
+                        HorizontalPager(
+                            state = pagerState,
+                            beyondViewportPageCount = 1,
                             modifier = Modifier.fillMaxSize()
-                        ) {
-                            composable(ROUTE_SHIFT) {
-                                ShiftScreen(
-                                    data = data,
-                                    onStartShiftClick = { showStartShiftDialog = true },
-                                    onLogPastShiftClick = {
-                                        editingShift = null
-                                        showLogOrEditShiftDialog = true
-                                    },
-                                    onEditShiftClick = { shift ->
-                                        editingShift = shift
-                                        showLogOrEditShiftDialog = true
-                                    },
-                                    onEndShiftClick = { summary, now ->
-                                        endShiftTarget = summary to now
-                                    },
-                                    onAddOrderClick = { defaultId ->
-                                        if (data.shifts.isEmpty()) {
-                                            showStartShiftDialog = true
-                                        } else {
-                                            addOrderShiftId = defaultId ?: data.shifts.first().id
+                        ) { page ->
+                            when (TopDestinations[page].route) {
+                                ROUTE_SHIFT -> {
+                                    ShiftScreen(
+                                        data = data,
+                                        onStartShiftClick = { showStartShiftDialog = true },
+                                        onLogPastShiftClick = {
+                                            editingShift = null
+                                            showLogOrEditShiftDialog = true
+                                        },
+                                        onEditShiftClick = { shift ->
+                                            editingShift = shift
+                                            showLogOrEditShiftDialog = true
+                                        },
+                                        onEndShiftClick = { summary, now ->
+                                            endShiftTarget = summary to now
+                                        },
+                                        onAddOrderClick = { defaultId ->
+                                            if (data.shifts.isEmpty()) {
+                                                showStartShiftDialog = true
+                                            } else {
+                                                addOrderShiftId = defaultId ?: data.shifts.first().id
+                                                editingOrder = null
+                                                showAddOrderDialog = true
+                                            }
+                                        },
+                                        onEditOrderClick = { order ->
+                                            editingOrder = order
+                                            addOrderShiftId = order.shiftId
+                                            showAddOrderDialog = true
+                                        },
+                                        onDeleteOrderClick = { order ->
+                                            viewModel.deleteOrder(order.id)
+                                        }
+                                    )
+                                }
+
+                                ROUTE_DASHBOARD -> {
+                                    DashboardScreen(
+                                        data = data,
+                                        onSelectFilterPreset = { viewModel.setFilterPreset(it) },
+                                        onOpenCustomFilter = { showCustomTimeFilterDialog = true },
+                                        onOpenExportPdf = { showExportPdfDialog = true },
+                                        onStartShiftClick = { showStartShiftDialog = true }
+                                    )
+                                }
+
+                                ROUTE_RESERVE -> {
+                                    ReserveScreen(
+                                        data = data,
+                                        onQuickStoreVault = { amountCents ->
+                                            viewModel.storeVaultAmount(
+                                                amountCents = amountCents,
+                                                occurredAtMillis = System.currentTimeMillis(),
+                                                note = "End of day savings"
+                                            )
+                                        },
+                                        onOpenStoreVaultDialog = {
+                                            editingVaultTransaction = null
+                                            showStoreOrEditVaultDialog = true
+                                        },
+                                        onOpenDisburseVaultDialog = {
+                                            showDisburseVaultDialog = true
+                                        },
+                                        onEditVaultTransaction = { tx ->
+                                            editingVaultTransaction = tx
+                                            showStoreOrEditVaultDialog = true
+                                        },
+                                        onDeleteVaultTransaction = { tx ->
+                                            viewModel.deleteVaultTransaction(tx.id)
+                                        }
+                                    )
+                                }
+
+                                ROUTE_QUESTS -> {
+                                    QuestsScreen(
+                                        data = data,
+                                        onEditDailyGoalsClick = { showEditDailyGoalsDialog = true },
+                                        onAdjustDailyDrops = { dayMs, current, delta ->
+                                            viewModel.adjustDailyQuestDrops(dayMs, current, delta, data.dailyQuestTiers)
+                                        },
+                                        onSyncDailyFromOrders = { dayMs ->
+                                            viewModel.syncDailyQuestFromDayOrders(dayMs, data.orders, data.dailyQuestTiers)
+                                        },
+                                        onAddQuestClick = {
+                                            editingQuest = null
+                                            showAddOrEditQuestDialog = true
+                                        },
+                                        onEditQuestClick = { quest ->
+                                            editingQuest = quest
+                                            showAddOrEditQuestDialog = true
+                                        },
+                                        onIncrementQuest = { viewModel.incrementQuest(it) },
+                                        onClaimQuest = { viewModel.claimQuest(it) },
+                                        onDeleteQuest = { viewModel.deleteQuest(it.id) }
+                                    )
+                                }
+
+                                ROUTE_HISTORY -> {
+                                    HistoryScreen(
+                                        data = data,
+                                        selectedPlatformFilter = selectedPlatformFilter,
+                                        onSelectPlatformFilter = { selectedPlatformFilter = it },
+                                        onSelectFilterPreset = { viewModel.setFilterPreset(it) },
+                                        onOpenCustomFilter = { showCustomTimeFilterDialog = true },
+                                        onOpenExportPdf = { showExportPdfDialog = true },
+                                        onLogPastShiftClick = {
+                                            editingShift = null
+                                            showLogOrEditShiftDialog = true
+                                        },
+                                        onEditShiftClick = { shift ->
+                                            editingShift = shift
+                                            showLogOrEditShiftDialog = true
+                                        },
+                                        onAddOrderToShiftClick = { shiftId ->
+                                            addOrderShiftId = shiftId
                                             editingOrder = null
                                             showAddOrderDialog = true
+                                        },
+                                        onEditOrderClick = { order ->
+                                            editingOrder = order
+                                            addOrderShiftId = order.shiftId
+                                            showAddOrderDialog = true
+                                        },
+                                        onDeleteOrderClick = { order ->
+                                            viewModel.deleteOrder(order.id)
+                                        },
+                                        onDeleteShiftClick = { summary ->
+                                            viewModel.deleteShift(summary)
                                         }
-                                    },
-                                    onEditOrderClick = { order ->
-                                        editingOrder = order
-                                        addOrderShiftId = order.shiftId
-                                        showAddOrderDialog = true
-                                    },
-                                    onDeleteOrderClick = { order ->
-                                        viewModel.deleteOrder(order.id)
-                                    }
-                                )
-                            }
-
-                            composable(ROUTE_DASHBOARD) {
-                                DashboardScreen(
-                                    data = data,
-                                    onSelectFilterPreset = { viewModel.setFilterPreset(it) },
-                                    onOpenCustomFilter = { showCustomTimeFilterDialog = true },
-                                    onOpenExportPdf = { showExportPdfDialog = true },
-                                    onStartShiftClick = { showStartShiftDialog = true },
-                                    onQuickStoreVault = { amountCents ->
-                                        viewModel.storeVaultAmount(
-                                            amountCents = amountCents,
-                                            occurredAtMillis = System.currentTimeMillis(),
-                                            note = "End of day savings"
-                                        )
-                                    },
-                                    onOpenStoreVaultDialog = {
-                                        editingVaultTransaction = null
-                                        showStoreOrEditVaultDialog = true
-                                    },
-                                    onOpenDisburseVaultDialog = {
-                                        showDisburseVaultDialog = true
-                                    },
-                                    onOpenVaultLedger = {
-                                        showVaultLedgerDialog = true
-                                    },
-                                    onEditVaultTransaction = { tx ->
-                                        editingVaultTransaction = tx
-                                        showStoreOrEditVaultDialog = true
-                                    }
-                                )
-                            }
-
-                            composable(ROUTE_QUESTS) {
-                                QuestsScreen(
-                                    data = data,
-                                    onEditDailyGoalsClick = { showEditDailyGoalsDialog = true },
-                                    onAdjustDailyDrops = { dayMs, current, delta ->
-                                        viewModel.adjustDailyQuestDrops(dayMs, current, delta, data.dailyQuestTiers)
-                                    },
-                                    onSyncDailyFromOrders = { dayMs ->
-                                        viewModel.syncDailyQuestFromDayOrders(dayMs, data.orders, data.dailyQuestTiers)
-                                    },
-                                    onAddQuestClick = {
-                                        editingQuest = null
-                                        showAddOrEditQuestDialog = true
-                                    },
-                                    onEditQuestClick = { quest ->
-                                        editingQuest = quest
-                                        showAddOrEditQuestDialog = true
-                                    },
-                                    onIncrementQuest = { viewModel.incrementQuest(it) },
-                                    onClaimQuest = { viewModel.claimQuest(it) },
-                                    onDeleteQuest = { viewModel.deleteQuest(it.id) }
-                                )
-                            }
-
-                            composable(ROUTE_HISTORY) {
-                                HistoryScreen(
-                                    data = data,
-                                    selectedPlatformFilter = selectedPlatformFilter,
-                                    onSelectPlatformFilter = { selectedPlatformFilter = it },
-                                    onSelectFilterPreset = { viewModel.setFilterPreset(it) },
-                                    onOpenCustomFilter = { showCustomTimeFilterDialog = true },
-                                    onOpenExportPdf = { showExportPdfDialog = true },
-                                    onLogPastShiftClick = {
-                                        editingShift = null
-                                        showLogOrEditShiftDialog = true
-                                    },
-                                    onEditShiftClick = { shift ->
-                                        editingShift = shift
-                                        showLogOrEditShiftDialog = true
-                                    },
-                                    onAddOrderToShiftClick = { shiftId ->
-                                        addOrderShiftId = shiftId
-                                        editingOrder = null
-                                        showAddOrderDialog = true
-                                    },
-                                    onEditOrderClick = { order ->
-                                        editingOrder = order
-                                        addOrderShiftId = order.shiftId
-                                        showAddOrderDialog = true
-                                    },
-                                    onDeleteOrderClick = { order ->
-                                        viewModel.deleteOrder(order.id)
-                                    },
-                                    onDeleteShiftClick = { summary ->
-                                        viewModel.deleteShift(summary)
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
 
@@ -924,26 +971,6 @@ private fun AuthenticatedShiftPulseShell(
                                         occurredAtMillis = occurredAtMillis,
                                         note = note
                                     )
-                                }
-                            )
-                        }
-
-                        if (showVaultLedgerDialog) {
-                            VaultLedgerDialog(
-                                vaultSummary = data.vaultSummary,
-                                onDismiss = { showVaultLedgerDialog = false },
-                                onAddClick = {
-                                    showVaultLedgerDialog = false
-                                    editingVaultTransaction = null
-                                    showStoreOrEditVaultDialog = true
-                                },
-                                onEditTransaction = { tx ->
-                                    showVaultLedgerDialog = false
-                                    editingVaultTransaction = tx
-                                    showStoreOrEditVaultDialog = true
-                                },
-                                onDeleteTransaction = { tx ->
-                                    viewModel.deleteVaultTransaction(tx.id)
                                 }
                             )
                         }

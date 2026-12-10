@@ -98,6 +98,7 @@ fun QuestsScreen(
     val semanticColors = LocalShiftPulseColors.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     var selectedDayMillis by remember {
         mutableLongStateOf(MetricsCalculator.startOfDayMillis(System.currentTimeMillis()))
@@ -172,16 +173,29 @@ fun QuestsScreen(
                     dayOrderCount = dayOrderCount,
                     tiers = data.dailyQuestTiers,
                     evaluation = dailyEval,
-                    onPreviousDay = { selectedDayMillis -= 86_400_000L },
-                    onNextDay = { selectedDayMillis += 86_400_000L },
+                    onPreviousDay = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        selectedDayMillis -= 86_400_000L
+                    },
+                    onNextDay = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        selectedDayMillis += 86_400_000L
+                    },
                     onPickDay = { showDayPicker = true },
                     onDecrementDrop = {
-                        if (dayDrops > 0) onAdjustDailyDrops(selectedDayMillis, dayDrops, -1)
+                        if (dayDrops > 0) {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            onAdjustDailyDrops(selectedDayMillis, dayDrops, -1)
+                        }
                     },
                     onIncrementDrop = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                         onAdjustDailyDrops(selectedDayMillis, dayDrops, 1)
                     },
-                    onSyncOrders = { onSyncDailyFromOrders(selectedDayMillis) },
+                    onSyncOrders = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        onSyncDailyFromOrders(selectedDayMillis)
+                    },
                     onEditGoals = onEditDailyGoalsClick
                 )
             }

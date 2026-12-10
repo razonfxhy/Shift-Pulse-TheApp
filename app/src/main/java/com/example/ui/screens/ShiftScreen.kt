@@ -213,7 +213,8 @@ fun ShiftScreen(
                     OrderRowCard(
                         order = order,
                         onEdit = { onEditOrderClick(order) },
-                        onDelete = { onDeleteOrderClick(order) }
+                        onDelete = { onDeleteOrderClick(order) },
+                        modifier = Modifier.animateItem()
                     )
                 }
             }

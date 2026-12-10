@@ -53,12 +53,17 @@ data class ShiftPulseDashboardData(
     val todayEarnedCents: Long
 )
 
-private data class CloudCollections(
+private data class CoreWorkData(
     val shifts: List<ShiftRecord>,
     val orders: List<DeliveryOrder>,
     val quests: List<QuestBonus>,
     val dailyQuestTiers: List<DailyQuestTier>,
-    val vaultTransactions: List<VaultTransaction>
+    val dailyQuestsByDayKey: Map<String, QuestBonus>,
+    val activeShift: ShiftRecord?,
+    val shiftSummaries: List<ShiftSummary>,
+    val merchantSuggestions: List<String>,
+    val sevenDayMetrics: DashboardMetrics,
+    val todayEarnedCents: Long
 )
 
 class ShiftPulseViewModel(
@@ -75,31 +80,12 @@ class ShiftPulseViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private val cloudCollectionsFlow = combine(
+    private val coreWorkFlow = combine(
         repository.observeShifts(currentUserId),
         repository.observeOrders(currentUserId),
         repository.observeQuests(currentUserId),
-        repository.observeDailyQuestTiers(currentUserId),
-        repository.observeVaultTransactions(currentUserId)
-    ) { shifts, orders, quests, dailyQuestTiers, vaultTransactions ->
-        CloudCollections(
-            shifts = shifts,
-            orders = orders,
-            quests = quests,
-            dailyQuestTiers = dailyQuestTiers,
-            vaultTransactions = vaultTransactions
-        )
-    }
-
-    val uiState: StateFlow<UiState<ShiftPulseDashboardData>> = combine(
-        cloudCollectionsFlow,
-        _dateTimeFilter
-    ) { cloud, filter ->
-        val shifts = cloud.shifts
-        val orders = cloud.orders
-        val quests = cloud.quests
-        val dailyQuestTiers = cloud.dailyQuestTiers
-        val vaultTransactions = cloud.vaultTransactions
+        repository.observeDailyQuestTiers(currentUserId)
+    ) { shifts, orders, quests, dailyQuestTiers ->
         val now = System.currentTimeMillis()
         val ordersByShift = orders.groupBy { it.shiftId }
         val shiftSummaries = shifts.map { shift ->
@@ -112,7 +98,6 @@ class ShiftPulseViewModel(
             )
         }
         val activeShift = shifts.firstOrNull { it.status == ShiftRecord.STATUS_ACTIVE }
-
         val sevenDayMetrics = MetricsCalculator.computeDashboardMetrics(
             shifts = shifts,
             orders = orders,
@@ -120,23 +105,52 @@ class ShiftPulseViewModel(
             range = TrendRange.SEVEN_DAYS,
             nowMillis = now
         )
-        val filteredMetrics = MetricsCalculator.computeFilteredMetrics(
+        val merchantSuggestions = MetricsCalculator.computeMerchantSuggestions(orders)
+        val dailyQuestsByDayKey = quests
+            .filter { it.isDailyLadder && it.dayKey.isNotBlank() }
+            .associateBy { it.dayKey }
+        val todayEarnedCents = MetricsCalculator.computeTodayEarningsCents(
+            orders = orders,
+            quests = quests,
+            nowMillis = now
+        )
+        CoreWorkData(
             shifts = shifts,
             orders = orders,
             quests = quests,
+            dailyQuestTiers = dailyQuestTiers,
+            dailyQuestsByDayKey = dailyQuestsByDayKey,
+            activeShift = activeShift,
+            shiftSummaries = shiftSummaries,
+            merchantSuggestions = merchantSuggestions,
+            sevenDayMetrics = sevenDayMetrics,
+            todayEarnedCents = todayEarnedCents
+        )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<UiState<ShiftPulseDashboardData>> = combine(
+        coreWorkFlow,
+        repository.observeVaultTransactions(currentUserId),
+        _dateTimeFilter
+    ) { core, vaultTransactions, filter ->
+        val now = System.currentTimeMillis()
+        val filteredMetrics = MetricsCalculator.computeFilteredMetrics(
+            shifts = core.shifts,
+            orders = core.orders,
+            quests = core.quests,
             filter = filter,
             nowMillis = now
         )
 
         val (startBound, endBound) = MetricsCalculator.resolveFilterBounds(filter, now)
         val filteredOrders = if (startBound != null && endBound != null) {
-            orders.filter { it.completedAtMillis in startBound..endBound }
+            core.orders.filter { it.completedAtMillis in startBound..endBound }
         } else {
-            orders
+            core.orders
         }
 
         val filteredShiftSummaries = if (startBound != null && endBound != null) {
-            shiftSummaries.mapNotNull { summary ->
+            core.shiftSummaries.mapNotNull { summary ->
                 val shift = summary.shift
                 val shiftEnd = shift.endedAtMillis ?: maxOf(shift.startedAtMillis, now)
                 val shiftOverlaps = shift.startedAtMillis <= endBound && shiftEnd >= startBound
@@ -153,50 +167,40 @@ class ShiftPulseViewModel(
                 }
             }
         } else {
-            shiftSummaries
+            core.shiftSummaries
         }
 
-        val filteredClaimedQuests = quests.filter { quest ->
+        val filteredClaimedQuests = core.quests.filter { quest ->
             quest.status == QuestBonus.STATUS_CLAIMED &&
                 quest.bonusAmountCents > 0L &&
                 (startBound == null || endBound == null ||
                     (quest.earnedAtMillis != null && quest.earnedAtMillis in startBound..endBound))
         }
 
-        val merchantSuggestions = MetricsCalculator.computeMerchantSuggestions(orders)
-        val dailyQuestsByDayKey = quests
-            .filter { it.isDailyLadder && it.dayKey.isNotBlank() }
-            .associateBy { it.dayKey }
-
         val vaultSummary = MetricsCalculator.computeVaultSummary(
             transactions = vaultTransactions,
             filter = filter,
             nowMillis = now
         )
-        val todayEarnedCents = MetricsCalculator.computeTodayEarningsCents(
-            orders = orders,
-            quests = quests,
-            nowMillis = now
-        )
 
         UiState.Success(
             ShiftPulseDashboardData(
-                shifts = shifts,
-                orders = orders,
-                quests = quests,
-                dailyQuestTiers = dailyQuestTiers,
-                dailyQuestsByDayKey = dailyQuestsByDayKey,
-                activeShift = activeShift,
-                shiftSummaries = shiftSummaries,
+                shifts = core.shifts,
+                orders = core.orders,
+                quests = core.quests,
+                dailyQuestTiers = core.dailyQuestTiers,
+                dailyQuestsByDayKey = core.dailyQuestsByDayKey,
+                activeShift = core.activeShift,
+                shiftSummaries = core.shiftSummaries,
                 filteredShiftSummaries = filteredShiftSummaries,
                 filteredOrders = filteredOrders,
                 filteredClaimedQuests = filteredClaimedQuests,
-                merchantSuggestions = merchantSuggestions,
+                merchantSuggestions = core.merchantSuggestions,
                 dateTimeFilter = filter,
-                metrics = sevenDayMetrics,
+                metrics = core.sevenDayMetrics,
                 filteredMetrics = filteredMetrics,
                 vaultSummary = vaultSummary,
-                todayEarnedCents = todayEarnedCents
+                todayEarnedCents = core.todayEarnedCents
             )
         ) as UiState<ShiftPulseDashboardData>
     }
