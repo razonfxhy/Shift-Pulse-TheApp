@@ -33,7 +33,9 @@ jobs:
           fi
 
       - name: Verify APK Signature
-        run: keytool -printcert -jarfile app/build/outputs/apk/debug/*.apk | grep SHA1
+        run: |
+          APKSIGNER=$(find $ANDROID_HOME/build-tools -name apksigner | sort -V | tail -n 1)
+          $APKSIGNER verify --print-certs app/build/outputs/apk/debug/*.apk | grep "SHA-1 digest"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
