@@ -96,6 +96,14 @@
           }
         },
         {
+          "client_id": "146330128164-v2ucqcq3hic91ia5nlden9825ipivqhp.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.shiftpulse.k7m2vx",
+            "certificate_hash": "2c0b1bb3fc2257abf8687bbb0ab674111cc1630f"
+          }
+        },
+        {
           "client_id": "146330128164-ftvupneop46ms8bef5ppdpju258lk471.apps.googleusercontent.com",
           "client_type": 3
         }
