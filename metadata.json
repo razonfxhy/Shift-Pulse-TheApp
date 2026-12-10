@@ -1,0 +1,6 @@
+{
+  "name": "ShiftPulse",
+  "description": "Track delivery shifts, order earnings, tips, quest bonuses, and hourly averages with cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

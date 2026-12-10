@@ -1,0 +1,537 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ShiftPulseRepository
+import com.example.model.DailyQuestTier
+import com.example.model.DashboardMetrics
+import com.example.model.DateTimeFilter
+import com.example.model.DeliveryOrder
+import com.example.model.FoodiDailyQuestSpec
+import com.example.model.Formatters
+import com.example.model.MetricsCalculator
+import com.example.model.QuestBonus
+import com.example.model.ShiftRecord
+import com.example.model.ShiftSummary
+import com.example.model.TimeFilterPreset
+import com.example.model.TrendRange
+import com.example.model.UiState
+import com.example.model.VaultSummary
+import com.example.model.VaultTransaction
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+@Immutable
+data class ShiftPulseDashboardData(
+    val shifts: List<ShiftRecord>,
+    val orders: List<DeliveryOrder>,
+    val quests: List<QuestBonus>,
+    val dailyQuestTiers: List<DailyQuestTier>,
+    val dailyQuestsByDayKey: Map<String, QuestBonus>,
+    val activeShift: ShiftRecord?,
+    val shiftSummaries: List<ShiftSummary>,
+    val filteredShiftSummaries: List<ShiftSummary>,
+    val filteredOrders: List<DeliveryOrder>,
+    val filteredClaimedQuests: List<QuestBonus>,
+    val merchantSuggestions: List<String>,
+    val dateTimeFilter: DateTimeFilter,
+    val metrics: DashboardMetrics,
+    val filteredMetrics: DashboardMetrics,
+    val vaultSummary: VaultSummary,
+    val todayEarnedCents: Long
+)
+
+private data class CloudCollections(
+    val shifts: List<ShiftRecord>,
+    val orders: List<DeliveryOrder>,
+    val quests: List<QuestBonus>,
+    val dailyQuestTiers: List<DailyQuestTier>,
+    val vaultTransactions: List<VaultTransaction>
+)
+
+class ShiftPulseViewModel(
+    private val repository: ShiftPulseRepository,
+    private val currentUserId: String
+) : ViewModel() {
+
+    private val _dateTimeFilter = MutableStateFlow(DateTimeFilter(preset = TimeFilterPreset.SEVEN_DAYS))
+    val dateTimeFilter: StateFlow<DateTimeFilter> = _dateTimeFilter.asStateFlow()
+
+    private val _isMutating = MutableStateFlow(false)
+    val isMutating: StateFlow<Boolean> = _isMutating.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val cloudCollectionsFlow = combine(
+        repository.observeShifts(currentUserId),
+        repository.observeOrders(currentUserId),
+        repository.observeQuests(currentUserId),
+        repository.observeDailyQuestTiers(currentUserId),
+        repository.observeVaultTransactions(currentUserId)
+    ) { shifts, orders, quests, dailyQuestTiers, vaultTransactions ->
+        CloudCollections(
+            shifts = shifts,
+            orders = orders,
+            quests = quests,
+            dailyQuestTiers = dailyQuestTiers,
+            vaultTransactions = vaultTransactions
+        )
+    }
+
+    val uiState: StateFlow<UiState<ShiftPulseDashboardData>> = combine(
+        cloudCollectionsFlow,
+        _dateTimeFilter
+    ) { cloud, filter ->
+        val shifts = cloud.shifts
+        val orders = cloud.orders
+        val quests = cloud.quests
+        val dailyQuestTiers = cloud.dailyQuestTiers
+        val vaultTransactions = cloud.vaultTransactions
+        val now = System.currentTimeMillis()
+        val ordersByShift = orders.groupBy { it.shiftId }
+        val shiftSummaries = shifts.map { shift ->
+            val shiftOrders = ordersByShift[shift.id].orEmpty()
+            ShiftSummary(
+                shift = shift,
+                orders = shiftOrders,
+                totalBasePayCents = shiftOrders.sumOf { it.basePayCents },
+                totalTipCents = shiftOrders.sumOf { it.tipCents }
+            )
+        }
+        val activeShift = shifts.firstOrNull { it.status == ShiftRecord.STATUS_ACTIVE }
+
+        val sevenDayMetrics = MetricsCalculator.computeDashboardMetrics(
+            shifts = shifts,
+            orders = orders,
+            quests = quests,
+            range = TrendRange.SEVEN_DAYS,
+            nowMillis = now
+        )
+        val filteredMetrics = MetricsCalculator.computeFilteredMetrics(
+            shifts = shifts,
+            orders = orders,
+            quests = quests,
+            filter = filter,
+            nowMillis = now
+        )
+
+        val (startBound, endBound) = MetricsCalculator.resolveFilterBounds(filter, now)
+        val filteredOrders = if (startBound != null && endBound != null) {
+            orders.filter { it.completedAtMillis in startBound..endBound }
+        } else {
+            orders
+        }
+
+        val filteredShiftSummaries = if (startBound != null && endBound != null) {
+            shiftSummaries.mapNotNull { summary ->
+                val shift = summary.shift
+                val shiftEnd = shift.endedAtMillis ?: maxOf(shift.startedAtMillis, now)
+                val shiftOverlaps = shift.startedAtMillis <= endBound && shiftEnd >= startBound
+                val ordersInWindow = summary.orders.filter { it.completedAtMillis in startBound..endBound }
+                if (shiftOverlaps || ordersInWindow.isNotEmpty()) {
+                    ShiftSummary(
+                        shift = shift,
+                        orders = ordersInWindow,
+                        totalBasePayCents = ordersInWindow.sumOf { it.basePayCents },
+                        totalTipCents = ordersInWindow.sumOf { it.tipCents }
+                    )
+                } else {
+                    null
+                }
+            }
+        } else {
+            shiftSummaries
+        }
+
+        val filteredClaimedQuests = quests.filter { quest ->
+            quest.status == QuestBonus.STATUS_CLAIMED &&
+                quest.bonusAmountCents > 0L &&
+                (startBound == null || endBound == null ||
+                    (quest.earnedAtMillis != null && quest.earnedAtMillis in startBound..endBound))
+        }
+
+        val merchantSuggestions = MetricsCalculator.computeMerchantSuggestions(orders)
+        val dailyQuestsByDayKey = quests
+            .filter { it.isDailyLadder && it.dayKey.isNotBlank() }
+            .associateBy { it.dayKey }
+
+        val vaultSummary = MetricsCalculator.computeVaultSummary(
+            transactions = vaultTransactions,
+            filter = filter,
+            nowMillis = now
+        )
+        val todayEarnedCents = MetricsCalculator.computeTodayEarningsCents(
+            orders = orders,
+            quests = quests,
+            nowMillis = now
+        )
+
+        UiState.Success(
+            ShiftPulseDashboardData(
+                shifts = shifts,
+                orders = orders,
+                quests = quests,
+                dailyQuestTiers = dailyQuestTiers,
+                dailyQuestsByDayKey = dailyQuestsByDayKey,
+                activeShift = activeShift,
+                shiftSummaries = shiftSummaries,
+                filteredShiftSummaries = filteredShiftSummaries,
+                filteredOrders = filteredOrders,
+                filteredClaimedQuests = filteredClaimedQuests,
+                merchantSuggestions = merchantSuggestions,
+                dateTimeFilter = filter,
+                metrics = sevenDayMetrics,
+                filteredMetrics = filteredMetrics,
+                vaultSummary = vaultSummary,
+                todayEarnedCents = todayEarnedCents
+            )
+        ) as UiState<ShiftPulseDashboardData>
+    }
+        .flowOn(Dispatchers.Default)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing cloud data", rootError)
+            emit(UiState.Error(rootError.localizedMessage ?: "Failed to sync with cloud storage"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    fun setFilterPreset(preset: TimeFilterPreset) {
+        val current = _dateTimeFilter.value
+        _dateTimeFilter.value = current.copy(preset = preset)
+    }
+
+    fun setCustomFilterRange(startMillis: Long, endMillis: Long) {
+        val safeStart = minOf(startMillis, endMillis)
+        val safeEnd = maxOf(startMillis, endMillis)
+        _dateTimeFilter.value = DateTimeFilter(
+            preset = TimeFilterPreset.CUSTOM,
+            customStartMillis = safeStart,
+            customEndMillis = safeEnd
+        )
+    }
+
+    fun resetFilter() {
+        _dateTimeFilter.value = DateTimeFilter(preset = TimeFilterPreset.ALL)
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun startShift(platform: String, startedAtMillis: Long, notes: String) {
+        runMutation(successMsg = "Shift started & synced") {
+            repository.startShift(platform, startedAtMillis, notes).map { }
+        }
+    }
+
+    fun logPastShift(
+        platform: String,
+        startedAtMillis: Long,
+        endedAtMillis: Long,
+        notes: String
+    ) {
+        runMutation(successMsg = "Missed shift saved to cloud") {
+            repository.logCompletedShift(platform, startedAtMillis, endedAtMillis, notes).map { }
+        }
+    }
+
+    fun updateShift(
+        shiftId: String,
+        platform: String,
+        startedAtMillis: Long,
+        endedAtMillis: Long?,
+        status: String,
+        notes: String
+    ) {
+        runMutation(successMsg = "Shift updated") {
+            repository.updateShift(shiftId, platform, startedAtMillis, endedAtMillis, status, notes)
+        }
+    }
+
+    fun endShift(shift: ShiftRecord, endedAtMillis: Long, notes: String) {
+        runMutation(successMsg = "Shift completed & synced") {
+            repository.endShift(shift.id, shift.startedAtMillis, endedAtMillis, notes)
+        }
+    }
+
+    fun deleteShift(summary: ShiftSummary) {
+        runMutation(successMsg = "Shift deleted") {
+            repository.deleteShiftWithOrders(
+                shiftId = summary.shift.id,
+                orderIds = summary.orders.map { it.id }
+            )
+        }
+    }
+
+    fun addOrder(
+        shiftId: String,
+        platform: String,
+        merchantName: String,
+        basePayCents: Long,
+        tipCents: Long,
+        completedAtMillis: Long,
+        countTowardDailyQuest: Boolean,
+        dailyQuestTiers: List<DailyQuestTier>,
+        customQuestToIncrement: QuestBonus?
+    ) {
+        runMutation(
+            successMsg = if (countTowardDailyQuest) {
+                "Order logged & counted toward daily quest"
+            } else {
+                "Order & tip logged"
+            }
+        ) {
+            repository.addOrder(
+                shiftId = shiftId,
+                platform = platform,
+                merchantName = merchantName,
+                basePayCents = basePayCents,
+                tipCents = tipCents,
+                completedAtMillis = completedAtMillis,
+                countTowardDailyQuest = countTowardDailyQuest,
+                dailyQuestTiers = dailyQuestTiers,
+                customQuestToIncrement = customQuestToIncrement
+            )
+        }
+    }
+
+    fun updateOrder(
+        orderId: String,
+        shiftId: String,
+        platform: String,
+        merchantName: String,
+        basePayCents: Long,
+        tipCents: Long,
+        completedAtMillis: Long
+    ) {
+        runMutation(successMsg = "Order updated") {
+            repository.updateOrder(
+                orderId = orderId,
+                shiftId = shiftId,
+                platform = platform,
+                merchantName = merchantName,
+                basePayCents = basePayCents,
+                tipCents = tipCents,
+                completedAtMillis = completedAtMillis
+            )
+        }
+    }
+
+    fun deleteOrder(orderId: String) {
+        runMutation(successMsg = "Order removed") {
+            repository.deleteOrder(orderId)
+        }
+    }
+
+    fun saveDailyQuestTiers(tiers: List<DailyQuestTier>) {
+        runMutation(successMsg = "Foodi daily quest goals saved") {
+            repository.saveDailyQuestTiers(tiers)
+        }
+    }
+
+    fun resetDailyQuestTiers() {
+        runMutation(successMsg = "Reset to Foodi 12 default quest goals") {
+            repository.saveDailyQuestTiers(FoodiDailyQuestSpec.DEFAULT_TIERS)
+        }
+    }
+
+    fun setDailyQuestDrops(
+        dayMillis: Long,
+        drops: Int,
+        tiers: List<DailyQuestTier>
+    ) {
+        runMutation(successMsg = "Daily quest drops updated") {
+            repository.setDailyQuestDrops(dayMillis, drops, tiers)
+        }
+    }
+
+    fun adjustDailyQuestDrops(
+        dayMillis: Long,
+        currentDrops: Int,
+        delta: Int,
+        tiers: List<DailyQuestTier>
+    ) {
+        val nextDrops = (currentDrops + delta).coerceIn(0, 1000)
+        runMutation(
+            successMsg = if (delta > 0) "Daily quest +1 drop ($nextDrops total)" else "Daily quest drops: $nextDrops"
+        ) {
+            repository.setDailyQuestDrops(dayMillis, nextDrops, tiers)
+        }
+    }
+
+    fun syncDailyQuestFromDayOrders(
+        dayMillis: Long,
+        orders: List<DeliveryOrder>,
+        tiers: List<DailyQuestTier>
+    ) {
+        val dayStart = FoodiDailyQuestSpec.dayStartMillis(dayMillis)
+        val dayEnd = FoodiDailyQuestSpec.dayEndMillis(dayStart)
+        val count = orders.count { it.completedAtMillis in dayStart..dayEnd }
+        runMutation(successMsg = "Synced $count drops from day's orders (12:00 AM – 11:59 PM)") {
+            repository.setDailyQuestDrops(dayStart, count, tiers)
+        }
+    }
+
+    fun addQuest(
+        title: String,
+        platform: String,
+        targetDeliveries: Long,
+        completedDeliveries: Long,
+        bonusAmountCents: Long,
+        earnedAtMillisIfClaimed: Long
+    ) {
+        runMutation(successMsg = "Quest bonus added") {
+            repository.addQuest(
+                title = title,
+                platform = platform,
+                targetDeliveries = targetDeliveries,
+                completedDeliveries = completedDeliveries,
+                bonusAmountCents = bonusAmountCents,
+                earnedAtMillisIfClaimed = earnedAtMillisIfClaimed
+            )
+        }
+    }
+
+    fun updateQuest(
+        questId: String,
+        title: String,
+        platform: String,
+        targetDeliveries: Long,
+        completedDeliveries: Long,
+        bonusAmountCents: Long,
+        earnedAtMillis: Long
+    ) {
+        runMutation(successMsg = "Quest updated") {
+            repository.updateQuest(
+                questId = questId,
+                title = title,
+                platform = platform,
+                targetDeliveries = targetDeliveries,
+                completedDeliveries = completedDeliveries,
+                bonusAmountCents = bonusAmountCents,
+                earnedAtMillis = earnedAtMillis
+            )
+        }
+    }
+
+    fun incrementQuest(quest: QuestBonus) {
+        val willClaim = quest.completedDeliveries + 1L >= quest.targetDeliveries
+        runMutation(
+            successMsg = if (willClaim) "Quest completed & bonus claimed!" else "Quest progress +1"
+        ) {
+            repository.incrementQuestDelivery(quest, System.currentTimeMillis())
+        }
+    }
+
+    fun claimQuest(quest: QuestBonus) {
+        runMutation(successMsg = "Quest bonus claimed!") {
+            repository.claimQuest(quest, System.currentTimeMillis())
+        }
+    }
+
+    fun deleteQuest(questId: String) {
+        runMutation(successMsg = "Quest deleted") {
+            repository.deleteQuest(questId)
+        }
+    }
+
+    fun storeVaultAmount(
+        amountCents: Long,
+        occurredAtMillis: Long,
+        note: String
+    ) {
+        val cleanNote = note.trim().ifEmpty { "End of day savings" }
+        runMutation(successMsg = "Stored ${Formatters.formatCents(amountCents)} in reserve") {
+            repository.addVaultTransaction(
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = amountCents,
+                occurredAtMillis = occurredAtMillis,
+                note = cleanNote
+            )
+        }
+    }
+
+    fun disburseVaultAmount(
+        amountCents: Long,
+        occurredAtMillis: Long,
+        note: String
+    ) {
+        val cleanNote = note.trim().ifEmpty { "Reserve disbursement" }
+        runMutation(successMsg = "Disbursed ${Formatters.formatCents(amountCents)} from reserve") {
+            repository.addVaultTransaction(
+                type = VaultTransaction.TYPE_DISBURSEMENT,
+                amountCents = amountCents,
+                occurredAtMillis = occurredAtMillis,
+                note = cleanNote
+            )
+        }
+    }
+
+    fun updateVaultTransaction(
+        transactionId: String,
+        type: String,
+        amountCents: Long,
+        occurredAtMillis: Long,
+        note: String
+    ) {
+        val label = if (type == VaultTransaction.TYPE_DEPOSIT) "Stored entry" else "Disbursement"
+        runMutation(successMsg = "$label updated") {
+            repository.updateVaultTransaction(
+                transactionId = transactionId,
+                type = type,
+                amountCents = amountCents,
+                occurredAtMillis = occurredAtMillis,
+                note = note
+            )
+        }
+    }
+
+    fun deleteVaultTransaction(transactionId: String) {
+        runMutation(successMsg = "Reserve entry deleted") {
+            repository.deleteVaultTransaction(transactionId)
+        }
+    }
+
+    private fun runMutation(successMsg: String, block: suspend () -> Result<Unit>) {
+        viewModelScope.launch {
+            _isMutating.value = true
+            try {
+                val result = block()
+                result.fold(
+                    onSuccess = { _statusMessage.value = successMsg },
+                    onFailure = { error ->
+                        _statusMessage.value = error.localizedMessage ?: "Cloud sync failed"
+                    }
+                )
+            } finally {
+                _isMutating.value = false
+            }
+        }
+    }
+
+    private companion object {
+        const val TAG = "ShiftPulseVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

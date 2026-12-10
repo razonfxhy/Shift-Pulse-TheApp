@@ -1,0 +1,828 @@
+package com.example.model
+
+import androidx.annotation.Keep
+import androidx.compose.runtime.Immutable
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+import java.text.DecimalFormat
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.roundToLong
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class ShiftRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val platform: String = DeliveryPlatform.FOODI.displayName,
+    val startedAtMillis: Long = 0L,
+    val endedAtMillis: Long? = null,
+    val status: String = STATUS_ACTIVE,
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun durationMillis(nowMillis: Long): Long {
+        val end = endedAtMillis ?: nowMillis
+        return (end - startedAtMillis).coerceAtLeast(0L)
+    }
+
+    companion object {
+        const val STATUS_ACTIVE = "active"
+        const val STATUS_COMPLETED = "completed"
+    }
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class DeliveryOrder(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val shiftId: String = "",
+    val platform: String = DeliveryPlatform.FOODI.displayName,
+    val merchantName: String = "",
+    val basePayCents: Long = 0L,
+    val tipCents: Long = 0L,
+    val completedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val totalCents: Long
+        get() = basePayCents + tipCents
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class QuestBonus(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val platform: String = DeliveryPlatform.FOODI.displayName,
+    val targetDeliveries: Long = 1L,
+    val completedDeliveries: Long = 0L,
+    val bonusAmountCents: Long = 0L,
+    val status: String = STATUS_IN_PROGRESS,
+    val earnedAtMillis: Long? = null,
+    val questType: String = TYPE_CUSTOM,
+    val dayKey: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val progressFraction: Float
+        get() = if (targetDeliveries <= 0L) 0f
+        else (completedDeliveries.toFloat() / targetDeliveries.toFloat()).coerceIn(0f, 1f)
+
+    val isDailyLadder: Boolean
+        get() = questType == TYPE_DAILY_LADDER
+
+    companion object {
+        const val STATUS_IN_PROGRESS = "in_progress"
+        const val STATUS_CLAIMED = "claimed"
+        const val TYPE_CUSTOM = "custom"
+        const val TYPE_DAILY_LADDER = "daily_ladder"
+    }
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class VaultTransaction(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val type: String = TYPE_DEPOSIT,
+    val amountCents: Long = 0L,
+    val occurredAtMillis: Long = 0L,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isDepositEntry(): Boolean = type == TYPE_DEPOSIT
+
+    fun isDisbursementEntry(): Boolean = type == TYPE_DISBURSEMENT
+
+    companion object {
+        const val TYPE_DEPOSIT = "deposit"
+        const val TYPE_DISBURSEMENT = "disbursement"
+    }
+}
+
+@Immutable
+data class VaultSummary(
+    val currentBalanceCents: Long = 0L,
+    val totalStoredCents: Long = 0L,
+    val totalDisbursedCents: Long = 0L,
+    val todayStoredCents: Long = 0L,
+    val storedInFilterCents: Long = 0L,
+    val disbursedInFilterCents: Long = 0L,
+    val depositCount: Int = 0,
+    val disbursementCount: Int = 0,
+    val transactions: List<VaultTransaction> = emptyList()
+)
+
+@Immutable
+data class DailyQuestTier(
+    val targetDrops: Int = 1,
+    val bonusCents: Long = 0L
+)
+
+@Immutable
+data class DailyQuestEvaluation(
+    val completedDrops: Int,
+    val unlockedTier: DailyQuestTier?,
+    val nextTier: DailyQuestTier?,
+    val unlockedBonusCents: Long,
+    val nextTargetDrops: Int,
+    val maxTargetDrops: Int
+)
+
+object FoodiDailyQuestSpec {
+    val DEFAULT_TIERS: List<DailyQuestTier> = listOf(
+        DailyQuestTier(4, 30_00L),
+        DailyQuestTier(7, 70_00L),
+        DailyQuestTier(9, 100_00L),
+        DailyQuestTier(11, 140_00L),
+        DailyQuestTier(13, 180_00L),
+        DailyQuestTier(15, 220_00L),
+        DailyQuestTier(17, 300_00L),
+        DailyQuestTier(19, 350_00L),
+        DailyQuestTier(22, 450_00L),
+        DailyQuestTier(24, 550_00L),
+        DailyQuestTier(26, 600_00L),
+        DailyQuestTier(30, 650_00L)
+    )
+
+    private val dayKeyFormat = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    private val titleDateFormat = ThreadLocal.withInitial { SimpleDateFormat("MMM d", Locale.US) }
+
+    fun normalizeTiers(raw: List<DailyQuestTier>): List<DailyQuestTier> {
+        val cleaned = raw
+            .filter { it.targetDrops in 1..1000 && it.bonusCents in 0L..100_000_000L }
+            .distinctBy { it.targetDrops }
+            .sortedBy { it.targetDrops }
+        return cleaned.ifEmpty { DEFAULT_TIERS }
+    }
+
+    fun evaluate(tiers: List<DailyQuestTier>, completedDrops: Int): DailyQuestEvaluation {
+        val sorted = normalizeTiers(tiers)
+        val safeDrops = completedDrops.coerceAtLeast(0)
+        val unlocked = sorted.lastOrNull { safeDrops >= it.targetDrops }
+        val next = sorted.firstOrNull { safeDrops < it.targetDrops }
+        val maxTarget = sorted.last().targetDrops
+        return DailyQuestEvaluation(
+            completedDrops = safeDrops,
+            unlockedTier = unlocked,
+            nextTier = next,
+            unlockedBonusCents = unlocked?.bonusCents ?: 0L,
+            nextTargetDrops = next?.targetDrops ?: maxTarget,
+            maxTargetDrops = maxTarget
+        )
+    }
+
+    fun dayKeyForMillis(millis: Long): String {
+        return dayKeyFormat.get()!!.format(Date(millis))
+    }
+
+    fun dayMillisFromKey(dayKey: String): Long? {
+        if (dayKey.isBlank()) return null
+        return runCatching {
+            val parsed = dayKeyFormat.get()!!.parse(dayKey) ?: return null
+            dayStartMillis(parsed.time)
+        }.getOrNull()
+    }
+
+    fun dailyDocId(dayKey: String): String {
+        return "daily_${dayKey.replace('-', '_')}"
+    }
+
+    fun dailyQuestTitle(dayMillis: Long): String {
+        return "Foodi Daily Quest • ${titleDateFormat.get()!!.format(Date(dayMillis))}"
+    }
+
+    fun dayStartMillis(millis: Long): Long {
+        return MetricsCalculator.startOfDayMillis(millis)
+    }
+
+    fun dayEndMillis(millis: Long): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        cal.set(Calendar.HOUR_OF_DAY, 23)
+        cal.set(Calendar.MINUTE, 59)
+        cal.set(Calendar.SECOND, 59)
+        cal.set(Calendar.MILLISECOND, 999)
+        return cal.timeInMillis
+    }
+
+    fun clampTimestampToDay(candidateMillis: Long, dayStartMillis: Long): Long {
+        val end = dayEndMillis(dayStartMillis)
+        return candidateMillis.coerceIn(dayStartMillis, end)
+    }
+}
+
+enum class DeliveryPlatform(val displayName: String) {
+    FOODI("Foodi"),
+    FOODPANDA("Foodpanda"),
+    PATHAO_FOOD("Pathao Food"),
+    SHOHOZ_FOOD("Shohoz Food"),
+    OTHER("Other");
+
+    companion object {
+        fun fromRaw(raw: String): DeliveryPlatform {
+            return entries.firstOrNull {
+                it.displayName.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true)
+            } ?: OTHER
+        }
+    }
+}
+
+enum class TrendRange(val label: String, val days: Int?) {
+    SEVEN_DAYS("7D", 7),
+    FOURTEEN_DAYS("14D", 14),
+    THIRTY_DAYS("30D", 30),
+    ALL("All", null)
+}
+
+enum class TimeFilterPreset(val label: String) {
+    TODAY("Today"),
+    YESTERDAY("Yesterday"),
+    SEVEN_DAYS("7D"),
+    THIRTY_DAYS("30D"),
+    ALL("All"),
+    CUSTOM("Custom")
+}
+
+@Immutable
+data class DateTimeFilter(
+    val preset: TimeFilterPreset = TimeFilterPreset.SEVEN_DAYS,
+    val customStartMillis: Long = MetricsCalculator.startOfDayMillis(System.currentTimeMillis()),
+    val customEndMillis: Long = FoodiDailyQuestSpec.dayEndMillis(System.currentTimeMillis())
+)
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+@Immutable
+data class ShiftSummary(
+    val shift: ShiftRecord,
+    val orders: List<DeliveryOrder>,
+    val totalBasePayCents: Long,
+    val totalTipCents: Long
+) {
+    val totalEarnedCents: Long
+        get() = totalBasePayCents + totalTipCents
+
+    fun hourlyRateCents(nowMillis: Long): Long {
+        val durationMs = shift.durationMillis(nowMillis)
+        if (durationMs < 60_000L) return 0L
+        val hours = durationMs / 3_600_000.0
+        return (totalEarnedCents / hours).roundToLong()
+    }
+}
+
+@Immutable
+data class DailyTrendPoint(
+    val dayStartMillis: Long,
+    val dayLabel: String,
+    val fullDateLabel: String,
+    val basePayCents: Long,
+    val tipCents: Long,
+    val questBonusCents: Long,
+    val durationMillis: Long,
+    val orderCount: Int
+) {
+    val totalCents: Long
+        get() = basePayCents + tipCents + questBonusCents
+
+    val hoursWorked: Float
+        get() = (durationMillis / 3_600_000.0).toFloat()
+
+    val hourlyAverageCents: Long
+        get() = if (durationMillis < 60_000L) 0L
+        else (totalCents / (durationMillis / 3_600_000.0)).roundToLong()
+}
+
+@Immutable
+data class PlatformBreakdown(
+    val platform: String,
+    val totalCents: Long,
+    val orderCount: Int,
+    val hoursWorked: Double
+)
+
+@Immutable
+data class DashboardMetrics(
+    val totalEarningsCents: Long,
+    val totalBasePayCents: Long,
+    val totalTipsCents: Long,
+    val totalQuestBonusCents: Long,
+    val totalDurationMillis: Long,
+    val totalOrders: Int,
+    val totalShifts: Int,
+    val hourlyAverageCents: Long,
+    val averageTipCents: Long,
+    val dailyTrends: List<DailyTrendPoint>,
+    val platformBreakdown: List<PlatformBreakdown>
+) {
+    val totalHoursWorked: Double
+        get() = totalDurationMillis / 3_600_000.0
+}
+
+object Formatters {
+    private val wholeFormat = ThreadLocal.withInitial { NumberFormat.getIntegerInstance(Locale.US) }
+    private val decimalFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.00") }
+    private val timeFormat = ThreadLocal.withInitial { SimpleDateFormat("h:mm a", Locale.US) }
+    private val dateTimeFormat = ThreadLocal.withInitial { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
+    private val dateShortFormat = ThreadLocal.withInitial { SimpleDateFormat("MMM d", Locale.US) }
+    private val dateFullFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE, MMM d, yyyy", Locale.US) }
+
+    fun formatCents(subunits: Long): String {
+        return if (subunits % 100L == 0L) {
+            "৳${wholeFormat.get()!!.format(subunits / 100L)}"
+        } else {
+            "৳${decimalFormat.get()!!.format(subunits / 100.0)}"
+        }
+    }
+
+    fun formatHourlyCents(subunitsPerHour: Long): String {
+        return "${formatCents(subunitsPerHour)}/hr"
+    }
+
+    fun formatInputAmount(subunits: Long): String {
+        return if (subunits % 100L == 0L) {
+            (subunits / 100L).toString()
+        } else {
+            String.format(Locale.US, "%.2f", subunits / 100.0)
+        }
+    }
+
+    fun formatDurationCompact(millis: Long): String {
+        val totalMinutes = (millis / 60_000L).coerceAtLeast(0L)
+        val hours = totalMinutes / 60
+        val minutes = totalMinutes % 60
+        return when {
+            hours > 0 && minutes > 0 -> "${hours}h ${minutes}m"
+            hours > 0 -> "${hours}h"
+            else -> "${minutes}m"
+        }
+    }
+
+    fun formatTimerHms(millis: Long): String {
+        val totalSeconds = (millis / 1000L).coerceAtLeast(0L)
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+    }
+
+    fun formatHoursDecimal(hours: Double): String {
+        return String.format(Locale.US, "%.1f hrs", hours)
+    }
+
+    fun formatTime(millis: Long): String {
+        return timeFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatDateTime(millis: Long): String {
+        return dateTimeFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatDateShort(millis: Long): String {
+        return dateShortFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatDateFull(millis: Long): String {
+        return dateFullFormat.get()!!.format(Date(millis))
+    }
+
+    fun formatShiftWindow(shift: ShiftRecord): String {
+        val start = formatTime(shift.startedAtMillis)
+        val end = if (shift.status == ShiftRecord.STATUS_ACTIVE || shift.endedAtMillis == null) {
+            "Live"
+        } else {
+            formatTime(shift.endedAtMillis)
+        }
+        return "$start – $end"
+    }
+
+    fun parseDollarsToCents(input: String): Long? {
+        val cleaned = input.trim().replace("৳", "").replace("$", "").replace(",", "")
+        if (cleaned.isEmpty()) return 0L
+        val value = cleaned.toDoubleOrNull() ?: return null
+        if (value < 0.0 || value > 1_000_000.0) return null
+        return (value * 100.0).roundToLong()
+    }
+
+    fun extractHourMinute(millis: Long): Pair<Int, Int> {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = millis
+        return cal.get(Calendar.HOUR_OF_DAY) to cal.get(Calendar.MINUTE)
+    }
+
+    fun localMillisToUtcPickerDateMillis(localMillis: Long): Long {
+        val localCal = Calendar.getInstance()
+        localCal.timeInMillis = localMillis
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        utcCal.clear()
+        utcCal.set(
+            localCal.get(Calendar.YEAR),
+            localCal.get(Calendar.MONTH),
+            localCal.get(Calendar.DAY_OF_MONTH),
+            0, 0, 0
+        )
+        return utcCal.timeInMillis
+    }
+
+    fun mergeUtcDateWithLocalTime(utcDateMillis: Long, hour24: Int, minute: Int): Long {
+        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        utcCal.timeInMillis = utcDateMillis
+        val localCal = Calendar.getInstance()
+        localCal.clear()
+        localCal.set(
+            utcCal.get(Calendar.YEAR),
+            utcCal.get(Calendar.MONTH),
+            utcCal.get(Calendar.DAY_OF_MONTH),
+            hour24,
+            minute,
+            0
+        )
+        localCal.set(Calendar.MILLISECOND, 0)
+        return localCal.timeInMillis
+    }
+
+    fun updateLocalTimePreservingDate(baseMillis: Long, hour24: Int, minute: Int): Long {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = baseMillis
+        cal.set(Calendar.HOUR_OF_DAY, hour24)
+        cal.set(Calendar.MINUTE, minute)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun updateLocalDatePreservingTime(baseMillis: Long, utcDateMillis: Long): Long {
+        val (hour, minute) = extractHourMinute(baseMillis)
+        return mergeUtcDateWithLocalTime(utcDateMillis, hour, minute)
+    }
+}
+
+object MetricsCalculator {
+    private val dayLabelFormat = ThreadLocal.withInitial { SimpleDateFormat("d/M", Locale.US) }
+    private val fullDateFormat = ThreadLocal.withInitial { SimpleDateFormat("EEE, MMM d", Locale.US) }
+
+    fun startOfDayMillis(millis: Long): Long {
+        val cal = Calendar.getInstance()
+        return startOfDayMillis(cal, millis)
+    }
+
+    private fun startOfDayMillis(cal: Calendar, millis: Long): Long {
+        cal.timeInMillis = millis
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    fun resolveFilterBounds(filter: DateTimeFilter, nowMillis: Long): Pair<Long?, Long?> {
+        val cal = Calendar.getInstance()
+        val todayStart = startOfDayMillis(cal, nowMillis)
+        val todayEnd = FoodiDailyQuestSpec.dayEndMillis(todayStart)
+        return when (filter.preset) {
+            TimeFilterPreset.TODAY -> todayStart to todayEnd
+            TimeFilterPreset.YESTERDAY -> {
+                cal.timeInMillis = todayStart
+                cal.add(Calendar.DAY_OF_YEAR, -1)
+                val yStart = cal.timeInMillis
+                yStart to FoodiDailyQuestSpec.dayEndMillis(yStart)
+            }
+            TimeFilterPreset.SEVEN_DAYS -> {
+                cal.timeInMillis = todayStart
+                cal.add(Calendar.DAY_OF_YEAR, -6)
+                cal.timeInMillis to todayEnd
+            }
+            TimeFilterPreset.THIRTY_DAYS -> {
+                cal.timeInMillis = todayStart
+                cal.add(Calendar.DAY_OF_YEAR, -29)
+                cal.timeInMillis to todayEnd
+            }
+            TimeFilterPreset.ALL -> null to null
+            TimeFilterPreset.CUSTOM -> {
+                val s = minOf(filter.customStartMillis, filter.customEndMillis)
+                val e = maxOf(filter.customStartMillis, filter.customEndMillis)
+                s to e
+            }
+        }
+    }
+
+    fun formatFilterSummary(filter: DateTimeFilter): String {
+        return when (filter.preset) {
+            TimeFilterPreset.TODAY -> "Today (12:00 AM – 11:59 PM)"
+            TimeFilterPreset.YESTERDAY -> "Yesterday (12:00 AM – 11:59 PM)"
+            TimeFilterPreset.SEVEN_DAYS -> "Last 7 Days"
+            TimeFilterPreset.THIRTY_DAYS -> "Last 30 Days"
+            TimeFilterPreset.ALL -> "All Time"
+            TimeFilterPreset.CUSTOM -> "${Formatters.formatDateTime(filter.customStartMillis)} → ${Formatters.formatDateTime(filter.customEndMillis)}"
+        }
+    }
+
+    fun computeMerchantSuggestions(orders: List<DeliveryOrder>): List<String> {
+        if (orders.isEmpty()) return emptyList()
+        val stats = HashMap<String, Pair<Int, Long>>()
+        orders.forEach { order ->
+            val name = order.merchantName.trim()
+            if (name.isNotEmpty()) {
+                val prev = stats[name]
+                if (prev == null) {
+                    stats[name] = 1 to order.completedAtMillis
+                } else {
+                    stats[name] = (prev.first + 1) to maxOf(prev.second, order.completedAtMillis)
+                }
+            }
+        }
+        return stats.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Pair<Int, Long>>> { it.value.first }
+                    .thenByDescending { it.value.second }
+            )
+            .map { it.key }
+    }
+
+    fun shiftsForLocalDate(shifts: List<ShiftRecord>, targetDateMillis: Long): List<ShiftRecord> {
+        val dayStart = startOfDayMillis(targetDateMillis)
+        val dayEnd = FoodiDailyQuestSpec.dayEndMillis(dayStart)
+        return shifts.filter { shift ->
+            val shiftEnd = shift.endedAtMillis ?: maxOf(shift.startedAtMillis, System.currentTimeMillis())
+            shift.startedAtMillis <= dayEnd && shiftEnd >= dayStart
+        }.sortedByDescending { it.startedAtMillis }
+    }
+
+    fun computeDashboardMetrics(
+        shifts: List<ShiftRecord>,
+        orders: List<DeliveryOrder>,
+        quests: List<QuestBonus>,
+        range: TrendRange,
+        nowMillis: Long
+    ): DashboardMetrics {
+        val preset = when (range) {
+            TrendRange.SEVEN_DAYS -> TimeFilterPreset.SEVEN_DAYS
+            TrendRange.FOURTEEN_DAYS -> TimeFilterPreset.CUSTOM
+            TrendRange.THIRTY_DAYS -> TimeFilterPreset.THIRTY_DAYS
+            TrendRange.ALL -> TimeFilterPreset.ALL
+        }
+        val filter = if (range == TrendRange.FOURTEEN_DAYS) {
+            val cal = Calendar.getInstance()
+            val todayStart = startOfDayMillis(cal, nowMillis)
+            cal.timeInMillis = todayStart
+            cal.add(Calendar.DAY_OF_YEAR, -13)
+            DateTimeFilter(TimeFilterPreset.CUSTOM, cal.timeInMillis, FoodiDailyQuestSpec.dayEndMillis(nowMillis))
+        } else {
+            DateTimeFilter(preset = preset)
+        }
+        return computeFilteredMetrics(shifts, orders, quests, filter, nowMillis)
+    }
+
+    fun computeFilteredMetrics(
+        shifts: List<ShiftRecord>,
+        orders: List<DeliveryOrder>,
+        quests: List<QuestBonus>,
+        filter: DateTimeFilter,
+        nowMillis: Long
+    ): DashboardMetrics {
+        val cal = Calendar.getInstance()
+        val (startBound, endBound) = resolveFilterBounds(filter, nowMillis)
+
+        val filteredShifts = if (startBound != null && endBound != null) {
+            shifts.filter { it.startedAtMillis in startBound..endBound }
+        } else {
+            shifts
+        }
+
+        val filteredOrders = if (startBound != null && endBound != null) {
+            orders.filter { it.completedAtMillis in startBound..endBound }
+        } else {
+            orders
+        }
+
+        val filteredClaimedQuests = quests.filter { quest ->
+            quest.status == QuestBonus.STATUS_CLAIMED &&
+                quest.earnedAtMillis != null &&
+                quest.bonusAmountCents > 0L &&
+                (startBound == null || endBound == null || quest.earnedAtMillis in startBound..endBound)
+        }
+
+        val basePayCents = filteredOrders.sumOf { it.basePayCents }
+        val tipCents = filteredOrders.sumOf { it.tipCents }
+        val questBonusCents = filteredClaimedQuests.sumOf { it.bonusAmountCents }
+        val totalEarningsCents = basePayCents + tipCents + questBonusCents
+        val totalDurationMillis = filteredShifts.sumOf { it.durationMillis(nowMillis) }
+        val hourlyAverageCents = if (totalDurationMillis >= 60_000L) {
+            (totalEarningsCents / (totalDurationMillis / 3_600_000.0)).roundToLong()
+        } else {
+            0L
+        }
+        val averageTipCents = if (filteredOrders.isNotEmpty()) {
+            tipCents / filteredOrders.size
+        } else {
+            0L
+        }
+
+        val dayLabelFmt = dayLabelFormat.get()!!
+        val fullDateFmt = fullDateFormat.get()!!
+
+        val dayBuckets = linkedMapOf<Long, Int>()
+        if (startBound != null && endBound != null) {
+            val startDay = startOfDayMillis(cal, startBound)
+            val endDay = startOfDayMillis(cal, endBound)
+            val spanDays = (((endDay - startDay) / 86_400_000L).toInt() + 1).coerceIn(1, 31)
+            if (spanDays <= 31) {
+                cal.timeInMillis = startDay
+                repeat(spanDays) {
+                    dayBuckets[cal.timeInMillis] = 1
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                }
+            }
+        }
+        if (dayBuckets.isEmpty()) {
+            val allDays = linkedSetOf<Long>()
+            filteredShifts.forEach { allDays.add(startOfDayMillis(cal, it.startedAtMillis)) }
+            filteredOrders.forEach { allDays.add(startOfDayMillis(cal, it.completedAtMillis)) }
+            filteredClaimedQuests.forEach { q ->
+                q.earnedAtMillis?.let { allDays.add(startOfDayMillis(cal, it)) }
+            }
+            if (allDays.isEmpty()) {
+                val todayStart = startOfDayMillis(cal, nowMillis)
+                cal.timeInMillis = todayStart
+                cal.add(Calendar.DAY_OF_YEAR, -6)
+                repeat(7) {
+                    dayBuckets[cal.timeInMillis] = 1
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                }
+            } else {
+                allDays.sorted().forEach { dayBuckets[it] = 1 }
+            }
+        }
+
+        val baseByDay = HashMap<Long, Long>(dayBuckets.size)
+        val tipByDay = HashMap<Long, Long>(dayBuckets.size)
+        val countByDay = HashMap<Long, Int>(dayBuckets.size)
+        filteredOrders.forEach { order ->
+            val day = startOfDayMillis(cal, order.completedAtMillis)
+            baseByDay[day] = (baseByDay[day] ?: 0L) + order.basePayCents
+            tipByDay[day] = (tipByDay[day] ?: 0L) + order.tipCents
+            countByDay[day] = (countByDay[day] ?: 0) + 1
+            dayBuckets.putIfAbsent(day, 1)
+        }
+
+        val questByDay = HashMap<Long, Long>(dayBuckets.size)
+        filteredClaimedQuests.forEach { quest ->
+            val earned = quest.earnedAtMillis ?: return@forEach
+            val day = startOfDayMillis(cal, earned)
+            questByDay[day] = (questByDay[day] ?: 0L) + quest.bonusAmountCents
+            dayBuckets.putIfAbsent(day, 1)
+        }
+
+        val durationByDay = HashMap<Long, Long>(dayBuckets.size)
+        filteredShifts.forEach { shift ->
+            val day = startOfDayMillis(cal, shift.startedAtMillis)
+            durationByDay[day] = (durationByDay[day] ?: 0L) + shift.durationMillis(nowMillis)
+            dayBuckets.putIfAbsent(day, 1)
+        }
+
+        val dailyTrends = dayBuckets.keys.sorted().map { dayMs ->
+            val date = Date(dayMs)
+            DailyTrendPoint(
+                dayStartMillis = dayMs,
+                dayLabel = dayLabelFmt.format(date),
+                fullDateLabel = fullDateFmt.format(date),
+                basePayCents = baseByDay[dayMs] ?: 0L,
+                tipCents = tipByDay[dayMs] ?: 0L,
+                questBonusCents = questByDay[dayMs] ?: 0L,
+                durationMillis = durationByDay[dayMs] ?: 0L,
+                orderCount = countByDay[dayMs] ?: 0
+            )
+        }
+
+        val platformMap = mutableMapOf<String, Triple<Long, Int, Long>>()
+        filteredOrders.forEach { order ->
+            val prev = platformMap[order.platform] ?: Triple(0L, 0, 0L)
+            platformMap[order.platform] = Triple(prev.first + order.totalCents, prev.second + 1, prev.third)
+        }
+        filteredClaimedQuests.forEach { quest ->
+            val prev = platformMap[quest.platform] ?: Triple(0L, 0, 0L)
+            platformMap[quest.platform] = Triple(prev.first + quest.bonusAmountCents, prev.second, prev.third)
+        }
+        filteredShifts.forEach { shift ->
+            val prev = platformMap[shift.platform] ?: Triple(0L, 0, 0L)
+            platformMap[shift.platform] = Triple(prev.first, prev.second, prev.third + shift.durationMillis(nowMillis))
+        }
+
+        val platformBreakdown = platformMap.entries
+            .map { (platform, stats) ->
+                PlatformBreakdown(
+                    platform = platform,
+                    totalCents = stats.first,
+                    orderCount = stats.second,
+                    hoursWorked = stats.third / 3_600_000.0
+                )
+            }
+            .sortedByDescending { it.totalCents }
+
+        return DashboardMetrics(
+            totalEarningsCents = totalEarningsCents,
+            totalBasePayCents = basePayCents,
+            totalTipsCents = tipCents,
+            totalQuestBonusCents = questBonusCents,
+            totalDurationMillis = totalDurationMillis,
+            totalOrders = filteredOrders.size,
+            totalShifts = filteredShifts.size,
+            hourlyAverageCents = hourlyAverageCents,
+            averageTipCents = averageTipCents,
+            dailyTrends = dailyTrends,
+            platformBreakdown = platformBreakdown
+        )
+    }
+
+    fun computeTodayEarningsCents(
+        orders: List<DeliveryOrder>,
+        quests: List<QuestBonus>,
+        nowMillis: Long
+    ): Long {
+        val dayStart = startOfDayMillis(nowMillis)
+        val dayEnd = FoodiDailyQuestSpec.dayEndMillis(dayStart)
+        val orderEarnings = orders
+            .filter { it.completedAtMillis in dayStart..dayEnd }
+            .sumOf { it.totalCents }
+        val questEarnings = quests
+            .filter { quest ->
+                quest.status == QuestBonus.STATUS_CLAIMED &&
+                    quest.earnedAtMillis != null &&
+                    quest.earnedAtMillis in dayStart..dayEnd
+            }
+            .sumOf { it.bonusAmountCents }
+        return orderEarnings + questEarnings
+    }
+
+    fun computeVaultSummary(
+        transactions: List<VaultTransaction>,
+        filter: DateTimeFilter,
+        nowMillis: Long
+    ): VaultSummary {
+        val sorted = transactions.sortedByDescending { it.occurredAtMillis }
+        val todayStart = startOfDayMillis(nowMillis)
+        val todayEnd = FoodiDailyQuestSpec.dayEndMillis(todayStart)
+        val (startBound, endBound) = resolveFilterBounds(filter, nowMillis)
+
+        var totalStored = 0L
+        var totalDisbursed = 0L
+        var todayStored = 0L
+        var storedInFilter = 0L
+        var disbursedInFilter = 0L
+        var depositCount = 0
+        var disbursementCount = 0
+
+        sorted.forEach { tx ->
+            val amt = tx.amountCents.coerceAtLeast(0L)
+            val inFilter = startBound == null || endBound == null || tx.occurredAtMillis in startBound..endBound
+            if (tx.isDepositEntry()) {
+                totalStored += amt
+                depositCount += 1
+                if (tx.occurredAtMillis in todayStart..todayEnd) {
+                    todayStored += amt
+                }
+                if (inFilter) {
+                    storedInFilter += amt
+                }
+            } else if (tx.isDisbursementEntry()) {
+                totalDisbursed += amt
+                disbursementCount += 1
+                if (inFilter) {
+                    disbursedInFilter += amt
+                }
+            }
+        }
+
+        val balance = (totalStored - totalDisbursed).coerceAtLeast(0L)
+        return VaultSummary(
+            currentBalanceCents = balance,
+            totalStoredCents = totalStored,
+            totalDisbursedCents = totalDisbursed,
+            todayStoredCents = todayStored,
+            storedInFilterCents = storedInFilter,
+            disbursedInFilterCents = disbursedInFilter,
+            depositCount = depositCount,
+            disbursementCount = disbursementCount,
+            transactions = sorted
+        )
+    }
+}

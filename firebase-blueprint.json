@@ -1,0 +1,263 @@
+{
+  "entities": {
+    "ShiftRecord": {
+      "title": "ShiftRecord",
+      "description": "A delivery work shift tracked by the user, either active or completed.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID"
+        },
+        "platform": {
+          "type": "string",
+          "description": "Delivery platform name (e.g., Foodi, Foodpanda, Pathao Food, Shohoz Food, Other)"
+        },
+        "startedAtMillis": {
+          "type": "integer",
+          "description": "Shift start time in epoch milliseconds"
+        },
+        "endedAtMillis": {
+          "type": "integer",
+          "description": "Shift end time in epoch milliseconds when completed"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"],
+          "description": "Current shift lifecycle status"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional notes for the shift"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "platform",
+        "startedAtMillis",
+        "status",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DeliveryOrder": {
+      "title": "DeliveryOrder",
+      "description": "An individual delivery order with base pay and customer tip linked to a shift.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID"
+        },
+        "shiftId": {
+          "type": "string",
+          "description": "Parent ShiftRecord document ID"
+        },
+        "platform": {
+          "type": "string",
+          "description": "Delivery platform name"
+        },
+        "merchantName": {
+          "type": "string",
+          "description": "Restaurant or store name"
+        },
+        "basePayCents": {
+          "type": "integer",
+          "description": "Base delivery pay in paisa (1/100 BDT)"
+        },
+        "tipCents": {
+          "type": "integer",
+          "description": "Customer tip received in paisa (1/100 BDT)"
+        },
+        "completedAtMillis": {
+          "type": "integer",
+          "description": "Order completion time in epoch milliseconds"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "shiftId",
+        "platform",
+        "merchantName",
+        "basePayCents",
+        "tipCents",
+        "completedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestBonus": {
+      "title": "QuestBonus",
+      "description": "A delivery quest or promotional milestone bonus tracked by the user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Quest or promotion title"
+        },
+        "platform": {
+          "type": "string",
+          "description": "Delivery platform name"
+        },
+        "targetDeliveries": {
+          "type": "integer",
+          "description": "Number of deliveries required to earn the bonus"
+        },
+        "completedDeliveries": {
+          "type": "integer",
+          "description": "Current number of deliveries completed toward the quest"
+        },
+        "bonusAmountCents": {
+          "type": "integer",
+          "description": "Quest bonus payout in paisa (1/100 BDT)"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["in_progress", "claimed"],
+          "description": "Quest status"
+        },
+        "earnedAtMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the quest bonus was earned/claimed"
+        },
+        "questType": {
+          "type": "string",
+          "enum": ["custom", "daily_ladder"],
+          "description": "Quest category (daily_ladder for Foodi 12-tier daily milestones, or custom)"
+        },
+        "dayKey": {
+          "type": "string",
+          "description": "Local calendar date key (YYYY-MM-DD) for daily ladder quests"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (FieldValue.serverTimestamp())"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "platform",
+        "targetDeliveries",
+        "completedDeliveries",
+        "bonusAmountCents",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyQuestSettings": {
+      "title": "DailyQuestSettings",
+      "description": "Customizable Foodi daily quest milestone tiers (12:00 AM - 11:59 PM).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID"
+        },
+        "tiers": {
+          "type": "array",
+          "description": "List of milestone objects with targetDrops and bonusCents"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["userId", "tiers", "updatedAt"]
+    },
+    "VaultTransaction": {
+      "title": "VaultTransaction",
+      "description": "Daily stored earnings deposit or bulk disbursement recorded by the rider.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner UID"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["deposit", "disbursement"],
+          "description": "Whether the amount was stored (deposit) or taken out (disbursement)"
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Amount in paisa (1/100 BDT)"
+        },
+        "occurredAtMillis": {
+          "type": "integer",
+          "description": "Date and time in epoch milliseconds when stored or disbursed"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note (e.g., cash reserve, bKash, payout)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["userId", "type", "amountCents", "occurredAtMillis", "note", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftRecord" },
+      "description": "User-owned delivery shifts"
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/DeliveryOrder" },
+      "description": "User-owned delivery orders and tips"
+    },
+    "/users/{userId}/quests/{questId}": {
+      "schema": { "$ref": "#/entities/QuestBonus" },
+      "description": "User-owned quest bonuses"
+    },
+    "/users/{userId}/questSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/DailyQuestSettings" },
+      "description": "User-owned editable daily quest milestone goals"
+    },
+    "/users/{userId}/vaultTransactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/VaultTransaction" },
+      "description": "User-owned daily stored earnings and disbursements"
+    }
+  }
+}

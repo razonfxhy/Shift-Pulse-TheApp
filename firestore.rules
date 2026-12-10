@@ -1,0 +1,251 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidShift(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.platform is string &&
+             data.platform.size() >= 1 &&
+             data.platform.size() <= 40 &&
+             data.startedAtMillis is int &&
+             data.startedAtMillis > 0 &&
+             data.startedAtMillis <= 4102444800000 &&
+             data.status in ['active', 'completed'] &&
+             (
+               (data.status == 'active' && !('endedAtMillis' in data)) ||
+               (data.status == 'completed' &&
+                'endedAtMillis' in data &&
+                data.endedAtMillis is int &&
+                data.endedAtMillis >= data.startedAtMillis &&
+                data.endedAtMillis <= 4102444800000)
+             ) &&
+             data.notes is string &&
+             data.notes.size() <= 200 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidOrder(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             isValidId(data.shiftId) &&
+             data.platform is string &&
+             data.platform.size() >= 1 &&
+             data.platform.size() <= 40 &&
+             data.merchantName is string &&
+             data.merchantName.size() >= 1 &&
+             data.merchantName.size() <= 80 &&
+             data.basePayCents is int &&
+             data.basePayCents >= 0 &&
+             data.basePayCents <= 100000000 &&
+             data.tipCents is int &&
+             data.tipCents >= 0 &&
+             data.tipCents <= 100000000 &&
+             data.completedAtMillis is int &&
+             data.completedAtMillis > 0 &&
+             data.completedAtMillis <= 4102444800000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidQuest(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 80 &&
+             data.platform is string &&
+             data.platform.size() >= 1 &&
+             data.platform.size() <= 40 &&
+             data.targetDeliveries is int &&
+             data.targetDeliveries >= 1 &&
+             data.targetDeliveries <= 1000 &&
+             data.completedDeliveries is int &&
+             data.completedDeliveries >= 0 &&
+             data.completedDeliveries <= 1000 &&
+             data.bonusAmountCents is int &&
+             data.bonusAmountCents >= 0 &&
+             data.bonusAmountCents <= 100000000 &&
+             (!('questType' in data) || data.questType in ['custom', 'daily_ladder']) &&
+             (!('dayKey' in data) || (data.dayKey is string && data.dayKey.size() <= 20)) &&
+             data.status in ['in_progress', 'claimed'] &&
+             (
+               (data.status == 'in_progress' && !('earnedAtMillis' in data)) ||
+               (data.status == 'claimed' &&
+                'earnedAtMillis' in data &&
+                data.earnedAtMillis is int &&
+                data.earnedAtMillis > 0 &&
+                data.earnedAtMillis <= 4102444800000)
+             ) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidQuestSettings(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.tiers is list &&
+             data.tiers.size() >= 1 &&
+             data.tiers.size() <= 30 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidVaultTransaction(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.type in ['deposit', 'disbursement'] &&
+             data.amountCents is int &&
+             data.amountCents >= 1 &&
+             data.amountCents <= 100000000 &&
+             data.occurredAtMillis is int &&
+             data.occurredAtMillis > 0 &&
+             data.occurredAtMillis <= 4102444800000 &&
+             data.note is string &&
+             data.note.size() <= 200 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /shifts/{shiftId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(shiftId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(shiftId) &&
+                         incoming().keys().hasAll(['userId', 'platform', 'startedAtMillis', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidShift(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(shiftId) &&
+                         isValidShift(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: End or edit an active shift
+                           (existing().status == 'active' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'updatedAt'])) ||
+                           // Action: Edit completed shift fields without reopening to active
+                           (existing().status == 'completed' &&
+                            incoming().status == 'completed' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'notes', 'updatedAt']))
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(shiftId);
+      }
+
+      match /orders/{orderId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(orderId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(orderId) &&
+                         incoming().keys().hasAll(['userId', 'shiftId', 'platform', 'merchantName', 'basePayCents', 'tipCents', 'completedAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'shiftId', 'platform', 'merchantName', 'basePayCents', 'tipCents', 'completedAtMillis', 'createdAt', 'updatedAt']) &&
+                         isValidOrder(incoming(), userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/shifts/$(incoming().shiftId));
+
+        allow update: if isOwner(userId) &&
+                         isValidId(orderId) &&
+                         isValidOrder(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['shiftId', 'platform', 'merchantName', 'basePayCents', 'tipCents', 'completedAtMillis', 'updatedAt']) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/shifts/$(incoming().shiftId));
+
+        allow delete: if isOwner(userId) && isValidId(orderId);
+      }
+
+      match /quests/{questId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(questId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(questId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'platform', 'targetDeliveries', 'completedDeliveries', 'bonusAmountCents', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'platform', 'targetDeliveries', 'completedDeliveries', 'bonusAmountCents', 'status', 'earnedAtMillis', 'questType', 'dayKey', 'createdAt', 'updatedAt']) &&
+                         isValidQuest(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(questId) &&
+                         isValidQuest(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'platform', 'targetDeliveries', 'completedDeliveries', 'bonusAmountCents', 'status', 'earnedAtMillis', 'questType', 'dayKey', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(questId);
+      }
+
+      match /questSettings/{settingId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(settingId);
+
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(settingId) &&
+                                 incoming().keys().hasAll(['userId', 'tiers', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['userId', 'tiers', 'updatedAt']) &&
+                                 isValidQuestSettings(incoming(), userId);
+
+        allow delete: if isOwner(userId) && isValidId(settingId);
+      }
+
+      match /vaultTransactions/{transactionId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(transactionId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(transactionId) &&
+                         incoming().keys().hasAll(['userId', 'type', 'amountCents', 'occurredAtMillis', 'note', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'amountCents', 'occurredAtMillis', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidVaultTransaction(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(transactionId) &&
+                         isValidVaultTransaction(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountCents', 'occurredAtMillis', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+    }
+  }
+}
