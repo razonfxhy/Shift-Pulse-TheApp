@@ -140,6 +140,7 @@ import com.example.ui.screens.ReserveScreen
 import com.example.ui.screens.ShiftScreen
 import com.example.ui.screens.TopPerformersScreen
 import com.example.ui.theme.LocalShiftPulseColors
+import com.example.update.InAppUpdateCoordinator
 import com.example.viewmodel.ShiftPulseDashboardData
 import com.example.viewmodel.ShiftPulseViewModel
 import com.google.firebase.Firebase
@@ -240,6 +241,8 @@ fun AppNavigation(
             )
         }
     }
+
+    InAppUpdateCoordinator()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

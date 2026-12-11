@@ -11,7 +11,9 @@ import com.example.model.ShiftRecord
 import com.example.model.TimeFilterPreset
 import com.example.model.TrendRange
 import com.example.model.VaultTransaction
+import com.example.update.InAppUpdateManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -398,5 +400,22 @@ class ShiftPulseMetricsTest {
         assertEquals(1, morningSummary.uniqueRestaurantsCount)
         assertEquals("Sultan's Dine", morningSummary.topRestaurantsByOrders.first().merchantName)
         assertEquals(23000L, morningSummary.totalFilteredEarningsCents)
+    }
+
+    @Test
+    fun `InAppUpdateManager strips leading v and compares numeric version segments accurately`() {
+        assertEquals("1.2.3", InAppUpdateManager.stripLeadingV("v1.2.3"))
+        assertEquals("2.0.0", InAppUpdateManager.stripLeadingV(" V2.0.0 "))
+        assertEquals(listOf(1, 10, 2), InAppUpdateManager.parseNumericSegments("v1.10.2"))
+
+        assertTrue(InAppUpdateManager.isNewerVersion("v1.0.1", "1.0.0"))
+        assertTrue(InAppUpdateManager.isNewerVersion("v1.10.0", "1.2.0"))
+        assertTrue(InAppUpdateManager.isNewerVersion("2.0", "1.9.9"))
+        assertTrue(InAppUpdateManager.isNewerVersion("v1.2.0.1", "1.2.0"))
+
+        assertFalse(InAppUpdateManager.isNewerVersion("v1.0.0", "1.0.0"))
+        assertFalse(InAppUpdateManager.isNewerVersion("v1.2", "1.2.0"))
+        assertFalse(InAppUpdateManager.isNewerVersion("v1.1.9", "1.2.0"))
+        assertFalse(InAppUpdateManager.isNewerVersion("v0.9.5", "1.0.0"))
     }
 }
