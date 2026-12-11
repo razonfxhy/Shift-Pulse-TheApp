@@ -262,4 +262,141 @@ class ShiftPulseMetricsTest {
         assertEquals(1, summaryToday.disbursementCount)
         assertEquals(listOf("v3", "v2", "v1"), summaryToday.transactions.map { it.id })
     }
+
+    @Test
+    fun `computeTopPerformance ranks top days and top restaurants across all time and custom date-time windows`() {
+        val cal = Calendar.getInstance()
+        cal.set(2026, Calendar.DECEMBER, 8, 10, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val day1Morning = cal.timeInMillis // 10:00 AM
+
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        val day2Morning = cal.timeInMillis // Dec 9, 10:00 AM
+        val day2Evening = day2Morning + 9 * 3_600_000L // Dec 9, 7:00 PM
+
+        val shifts = listOf(
+            ShiftRecord(
+                id = "s1",
+                platform = "Foodi",
+                startedAtMillis = day1Morning,
+                endedAtMillis = day1Morning + 4 * 3_600_000L, // 4h
+                status = ShiftRecord.STATUS_COMPLETED
+            ),
+            ShiftRecord(
+                id = "s2",
+                platform = "Foodi",
+                startedAtMillis = day2Morning,
+                endedAtMillis = day2Morning + 2 * 3_600_000L, // 2h -> higher TK/hr
+                status = ShiftRecord.STATUS_COMPLETED
+            )
+        )
+
+        val orders = listOf(
+            DeliveryOrder(
+                id = "o1",
+                shiftId = "s1",
+                platform = "Foodi",
+                merchantName = "Kacchi Bhai",
+                basePayCents = 8000L,
+                tipCents = 2000L,
+                completedAtMillis = day1Morning + 30 * 60_000L
+            ),
+            DeliveryOrder(
+                id = "o2",
+                shiftId = "s1",
+                platform = "Foodi",
+                merchantName = "kacchi bhai ",
+                basePayCents = 7000L,
+                tipCents = 0L,
+                completedAtMillis = day1Morning + 90 * 60_000L
+            ),
+            DeliveryOrder(
+                id = "o3",
+                shiftId = "s1",
+                platform = "Foodi",
+                merchantName = "Chillox",
+                basePayCents = 6000L,
+                tipCents = 4000L,
+                completedAtMillis = day1Morning + 120 * 60_000L
+            ),
+            DeliveryOrder(
+                id = "o4",
+                shiftId = "s2",
+                platform = "Foodi",
+                merchantName = "Sultan's Dine",
+                basePayCents = 18000L,
+                tipCents = 5000L,
+                completedAtMillis = day2Morning + 45 * 60_000L
+            ),
+            DeliveryOrder(
+                id = "o5",
+                shiftId = "s2",
+                platform = "Foodi",
+                merchantName = "Kacchi Bhai",
+                basePayCents = 9000L,
+                tipCents = 1000L,
+                completedAtMillis = day2Evening
+            )
+        )
+
+        val quests = listOf(
+            QuestBonus(
+                id = "q1",
+                title = "Daily Quest",
+                platform = "Foodi",
+                targetDeliveries = 3L,
+                completedDeliveries = 3L,
+                bonusAmountCents = 10000L,
+                status = QuestBonus.STATUS_CLAIMED,
+                earnedAtMillis = day1Morning + 180 * 60_000L
+            )
+        )
+
+        val allTime = MetricsCalculator.computeTopPerformance(
+            shifts = shifts,
+            orders = orders,
+            quests = quests,
+            filter = DateTimeFilter(preset = TimeFilterPreset.ALL),
+            nowMillis = day2Evening + 60_000L
+        )
+
+        assertEquals(5, allTime.totalFilteredOrders)
+        assertEquals(3, allTime.uniqueRestaurantsCount)
+        assertEquals(2, allTime.activeDaysCount)
+        // Day 1 total = 10000 + 7000 + 10000 + 10000(quest) = 37000 over 4h (9250/hr), 3 orders
+        // Day 2 total = 23000 + 10000 = 33000 over 2h (16500/hr), 2 orders
+        assertEquals(FoodiDailyQuestSpec.dayStartMillis(day1Morning), allTime.topDaysByEarnings.first().dayStartMillis)
+        assertEquals(37000L, allTime.topDaysByEarnings.first().totalEarningsCents)
+        assertEquals(FoodiDailyQuestSpec.dayStartMillis(day1Morning), allTime.topDaysByOrders.first().dayStartMillis)
+        assertEquals(FoodiDailyQuestSpec.dayStartMillis(day2Morning), allTime.topDaysByHourly.first().dayStartMillis)
+        assertEquals(16500L, allTime.topDaysByHourly.first().hourlyAverageCents)
+
+        // Restaurants All Time:
+        // Kacchi Bhai: 3 orders, 24000+3000=27000, tips=3000 (2 tipped)
+        // Sultan's Dine: 1 order, 23000, tips=5000 (1 tipped)
+        // Chillox: 1 order, 10000, tips=4000 (1 tipped)
+        assertEquals("Kacchi Bhai", allTime.topRestaurantsByOrders.first().merchantName)
+        assertEquals(3, allTime.topRestaurantsByOrders.first().orderCount)
+        assertEquals(27000L, allTime.topRestaurantsByOrders.first().totalEarnedCents)
+        assertEquals(2, allTime.topRestaurantsByOrders.first().tippedOrderCount)
+        assertEquals("Sultan's Dine", allTime.topRestaurantsByTips.first().merchantName)
+
+        // Custom exact time window: Day 2 morning only (excludes day2Evening)
+        val morningOnly = DateTimeFilter(
+            preset = TimeFilterPreset.CUSTOM,
+            customStartMillis = day2Morning,
+            customEndMillis = day2Morning + 3 * 3_600_000L
+        )
+        val morningSummary = MetricsCalculator.computeTopPerformance(
+            shifts = shifts,
+            orders = orders,
+            quests = quests,
+            filter = morningOnly,
+            nowMillis = day2Evening + 60_000L
+        )
+        assertEquals(1, morningSummary.totalFilteredOrders)
+        assertEquals(1, morningSummary.uniqueRestaurantsCount)
+        assertEquals("Sultan's Dine", morningSummary.topRestaurantsByOrders.first().merchantName)
+        assertEquals(23000L, morningSummary.totalFilteredEarningsCents)
+    }
 }

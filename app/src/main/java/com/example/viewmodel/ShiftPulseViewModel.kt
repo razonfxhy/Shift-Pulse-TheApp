@@ -16,6 +16,7 @@ import com.example.model.QuestBonus
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.model.TimeFilterPreset
+import com.example.model.TopPerformanceSummary
 import com.example.model.TrendRange
 import com.example.model.UiState
 import com.example.model.VaultSummary
@@ -49,6 +50,7 @@ data class ShiftPulseDashboardData(
     val dateTimeFilter: DateTimeFilter,
     val metrics: DashboardMetrics,
     val filteredMetrics: DashboardMetrics,
+    val topPerformance: TopPerformanceSummary,
     val vaultSummary: VaultSummary,
     val todayEarnedCents: Long
 )
@@ -183,6 +185,14 @@ class ShiftPulseViewModel(
             nowMillis = now
         )
 
+        val topPerformance = MetricsCalculator.computeTopPerformance(
+            shifts = core.shifts,
+            orders = core.orders,
+            quests = core.quests,
+            filter = filter,
+            nowMillis = now
+        )
+
         UiState.Success(
             ShiftPulseDashboardData(
                 shifts = core.shifts,
@@ -199,6 +209,7 @@ class ShiftPulseViewModel(
                 dateTimeFilter = filter,
                 metrics = core.sevenDayMetrics,
                 filteredMetrics = filteredMetrics,
+                topPerformance = topPerformance,
                 vaultSummary = vaultSummary,
                 todayEarnedCents = core.todayEarnedCents
             )

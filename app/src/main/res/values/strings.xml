@@ -6,6 +6,7 @@
     <string name="cloud_synced">Cloud Synced</string>
     <string name="nav_shift">Status</string>
     <string name="nav_dashboard">Earnings</string>
+    <string name="nav_top_performers">Top</string>
     <string name="nav_reserve">Wallet</string>
     <string name="nav_quests">Quests</string>
     <string name="nav_history">History</string>

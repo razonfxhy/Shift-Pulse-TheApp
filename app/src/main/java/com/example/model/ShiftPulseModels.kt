@@ -338,6 +338,54 @@ data class DashboardMetrics(
         get() = totalDurationMillis / 3_600_000.0
 }
 
+@Immutable
+data class TopDayPerformance(
+    val dayStartMillis: Long,
+    val fullDateLabel: String,
+    val shortDateLabel: String,
+    val totalEarningsCents: Long,
+    val basePayCents: Long,
+    val tipCents: Long,
+    val questBonusCents: Long,
+    val orderCount: Int,
+    val shiftCount: Int,
+    val durationMillis: Long,
+    val hourlyAverageCents: Long,
+    val averageOrderCents: Long
+) {
+    val hoursWorked: Double
+        get() = durationMillis / 3_600_000.0
+}
+
+@Immutable
+data class TopRestaurantStats(
+    val merchantName: String,
+    val orderCount: Int,
+    val totalEarnedCents: Long,
+    val totalBasePayCents: Long,
+    val totalTipCents: Long,
+    val averageOrderCents: Long,
+    val averageTipCents: Long,
+    val tippedOrderCount: Int,
+    val lastOrderAtMillis: Long,
+    val platforms: List<String>
+)
+
+@Immutable
+data class TopPerformanceSummary(
+    val filterSummary: String = "",
+    val totalFilteredOrders: Int = 0,
+    val totalFilteredEarningsCents: Long = 0L,
+    val uniqueRestaurantsCount: Int = 0,
+    val activeDaysCount: Int = 0,
+    val topDaysByEarnings: List<TopDayPerformance> = emptyList(),
+    val topDaysByOrders: List<TopDayPerformance> = emptyList(),
+    val topDaysByHourly: List<TopDayPerformance> = emptyList(),
+    val topRestaurantsByOrders: List<TopRestaurantStats> = emptyList(),
+    val topRestaurantsByEarnings: List<TopRestaurantStats> = emptyList(),
+    val topRestaurantsByTips: List<TopRestaurantStats> = emptyList()
+)
+
 object Formatters {
     private val wholeFormat = ThreadLocal.withInitial { NumberFormat.getIntegerInstance(Locale.US) }
     private val decimalFormat = ThreadLocal.withInitial { DecimalFormat("#,##0.00") }
@@ -867,6 +915,210 @@ object MetricsCalculator {
             depositCount = depositCount,
             disbursementCount = disbursementCount,
             transactions = sorted
+        )
+    }
+
+    private data class DayMutableAccumulator(
+        var basePayCents: Long = 0L,
+        var tipCents: Long = 0L,
+        var questBonusCents: Long = 0L,
+        var orderCount: Int = 0,
+        var shiftCount: Int = 0,
+        var durationMillis: Long = 0L
+    )
+
+    private data class RestaurantMutableAccumulator(
+        val nameVariants: MutableMap<String, Pair<Int, Long>> = mutableMapOf(),
+        var orderCount: Int = 0,
+        var totalBasePayCents: Long = 0L,
+        var totalTipCents: Long = 0L,
+        var tippedOrderCount: Int = 0,
+        var lastOrderAtMillis: Long = 0L,
+        val platformCounts: MutableMap<String, Int> = mutableMapOf()
+    )
+
+    fun computeTopPerformance(
+        shifts: List<ShiftRecord>,
+        orders: List<DeliveryOrder>,
+        quests: List<QuestBonus>,
+        filter: DateTimeFilter,
+        nowMillis: Long
+    ): TopPerformanceSummary {
+        val cal = Calendar.getInstance()
+        val (startBound, endBound) = resolveFilterBounds(filter, nowMillis)
+
+        val filteredShifts = if (startBound != null && endBound != null) {
+            shifts.filter { it.startedAtMillis in startBound..endBound }
+        } else {
+            shifts
+        }
+
+        val filteredOrders = if (startBound != null && endBound != null) {
+            orders.filter { it.completedAtMillis in startBound..endBound }
+        } else {
+            orders
+        }
+
+        val filteredClaimedQuests = quests.filter { quest ->
+            quest.status == QuestBonus.STATUS_CLAIMED &&
+                quest.earnedAtMillis != null &&
+                quest.bonusAmountCents > 0L &&
+                (startBound == null || endBound == null || quest.earnedAtMillis in startBound..endBound)
+        }
+
+        val dayAccumulators = linkedMapOf<Long, DayMutableAccumulator>()
+        filteredOrders.forEach { order ->
+            val day = startOfDayMillis(cal, order.completedAtMillis)
+            val acc = dayAccumulators.getOrPut(day) { DayMutableAccumulator() }
+            acc.basePayCents += order.basePayCents
+            acc.tipCents += order.tipCents
+            acc.orderCount += 1
+        }
+        filteredShifts.forEach { shift ->
+            val day = startOfDayMillis(cal, shift.startedAtMillis)
+            val acc = dayAccumulators.getOrPut(day) { DayMutableAccumulator() }
+            acc.shiftCount += 1
+            acc.durationMillis += shift.durationMillis(nowMillis)
+        }
+        filteredClaimedQuests.forEach { quest ->
+            val earnedAt = quest.earnedAtMillis ?: return@forEach
+            val day = startOfDayMillis(cal, earnedAt)
+            val acc = dayAccumulators.getOrPut(day) { DayMutableAccumulator() }
+            acc.questBonusCents += quest.bonusAmountCents
+        }
+
+        val fullFmt = fullDateFormat.get()!!
+        val shortFmt = dayLabelFormat.get()!!
+        val dayPerformances = dayAccumulators.entries.map { (dayStart, acc) ->
+            val totalEarned = acc.basePayCents + acc.tipCents + acc.questBonusCents
+            val orderRevenue = acc.basePayCents + acc.tipCents
+            val hourlyAvg = if (acc.durationMillis >= 60_000L) {
+                (totalEarned / (acc.durationMillis / 3_600_000.0)).roundToLong()
+            } else {
+                0L
+            }
+            val avgOrder = if (acc.orderCount > 0) {
+                orderRevenue / acc.orderCount
+            } else {
+                0L
+            }
+            val date = Date(dayStart)
+            TopDayPerformance(
+                dayStartMillis = dayStart,
+                fullDateLabel = fullFmt.format(date),
+                shortDateLabel = shortFmt.format(date),
+                totalEarningsCents = totalEarned,
+                basePayCents = acc.basePayCents,
+                tipCents = acc.tipCents,
+                questBonusCents = acc.questBonusCents,
+                orderCount = acc.orderCount,
+                shiftCount = acc.shiftCount,
+                durationMillis = acc.durationMillis,
+                hourlyAverageCents = hourlyAvg,
+                averageOrderCents = avgOrder
+            )
+        }
+
+        val topDaysByEarnings = dayPerformances.sortedWith(
+            compareByDescending<TopDayPerformance> { it.totalEarningsCents }
+                .thenByDescending { it.orderCount }
+                .thenByDescending { it.dayStartMillis }
+        )
+        val topDaysByOrders = dayPerformances.sortedWith(
+            compareByDescending<TopDayPerformance> { it.orderCount }
+                .thenByDescending { it.totalEarningsCents }
+                .thenByDescending { it.dayStartMillis }
+        )
+        val topDaysByHourly = dayPerformances.sortedWith(
+            compareByDescending<TopDayPerformance> { it.hourlyAverageCents }
+                .thenByDescending { it.totalEarningsCents }
+                .thenByDescending { it.dayStartMillis }
+        )
+
+        val restaurantAccumulators = linkedMapOf<String, RestaurantMutableAccumulator>()
+        filteredOrders.forEach { order ->
+            val trimmedName = order.merchantName.trim()
+            if (trimmedName.isEmpty()) return@forEach
+            val key = trimmedName.lowercase(Locale.US)
+            val acc = restaurantAccumulators.getOrPut(key) { RestaurantMutableAccumulator() }
+            val prevVariant = acc.nameVariants[trimmedName]
+            acc.nameVariants[trimmedName] = if (prevVariant == null) {
+                1 to order.completedAtMillis
+            } else {
+                (prevVariant.first + 1) to maxOf(prevVariant.second, order.completedAtMillis)
+            }
+            acc.orderCount += 1
+            acc.totalBasePayCents += order.basePayCents
+            acc.totalTipCents += order.tipCents
+            if (order.tipCents > 0L) {
+                acc.tippedOrderCount += 1
+            }
+            if (order.completedAtMillis > acc.lastOrderAtMillis) {
+                acc.lastOrderAtMillis = order.completedAtMillis
+            }
+            val plat = order.platform.trim().ifEmpty { DeliveryPlatform.FOODI.displayName }
+            acc.platformCounts[plat] = (acc.platformCounts[plat] ?: 0) + 1
+        }
+
+        val restaurantStats = restaurantAccumulators.values.map { acc ->
+            val canonicalName = acc.nameVariants.entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<String, Pair<Int, Long>>> { it.value.first }
+                        .thenByDescending { it.value.second }
+                )
+                .first()
+                .key
+            val totalEarned = acc.totalBasePayCents + acc.totalTipCents
+            val avgOrder = if (acc.orderCount > 0) totalEarned / acc.orderCount else 0L
+            val avgTip = if (acc.orderCount > 0) acc.totalTipCents / acc.orderCount else 0L
+            val orderedPlatforms = acc.platformCounts.entries
+                .sortedByDescending { it.value }
+                .map { it.key }
+            TopRestaurantStats(
+                merchantName = canonicalName,
+                orderCount = acc.orderCount,
+                totalEarnedCents = totalEarned,
+                totalBasePayCents = acc.totalBasePayCents,
+                totalTipCents = acc.totalTipCents,
+                averageOrderCents = avgOrder,
+                averageTipCents = avgTip,
+                tippedOrderCount = acc.tippedOrderCount,
+                lastOrderAtMillis = acc.lastOrderAtMillis,
+                platforms = orderedPlatforms
+            )
+        }
+
+        val topRestaurantsByOrders = restaurantStats.sortedWith(
+            compareByDescending<TopRestaurantStats> { it.orderCount }
+                .thenByDescending { it.totalEarnedCents }
+                .thenByDescending { it.lastOrderAtMillis }
+        )
+        val topRestaurantsByEarnings = restaurantStats.sortedWith(
+            compareByDescending<TopRestaurantStats> { it.totalEarnedCents }
+                .thenByDescending { it.orderCount }
+                .thenByDescending { it.lastOrderAtMillis }
+        )
+        val topRestaurantsByTips = restaurantStats.sortedWith(
+            compareByDescending<TopRestaurantStats> { it.totalTipCents }
+                .thenByDescending { it.orderCount }
+                .thenByDescending { it.totalEarnedCents }
+        )
+
+        val totalFilteredEarnings = filteredOrders.sumOf { it.totalCents } +
+            filteredClaimedQuests.sumOf { it.bonusAmountCents }
+
+        return TopPerformanceSummary(
+            filterSummary = formatFilterSummary(filter),
+            totalFilteredOrders = filteredOrders.size,
+            totalFilteredEarningsCents = totalFilteredEarnings,
+            uniqueRestaurantsCount = restaurantStats.size,
+            activeDaysCount = dayPerformances.size,
+            topDaysByEarnings = topDaysByEarnings,
+            topDaysByOrders = topDaysByOrders,
+            topDaysByHourly = topDaysByHourly,
+            topRestaurantsByOrders = topRestaurantsByOrders,
+            topRestaurantsByEarnings = topRestaurantsByEarnings,
+            topRestaurantsByTips = topRestaurantsByTips
         )
     }
 }

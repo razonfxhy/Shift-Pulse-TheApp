@@ -24,10 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.DonutLarge
 import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.TwoWheeler
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -37,13 +42,20 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -62,6 +74,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -87,6 +100,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -124,6 +138,7 @@ import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.QuestsScreen
 import com.example.ui.screens.ReserveScreen
 import com.example.ui.screens.ShiftScreen
+import com.example.ui.screens.TopPerformersScreen
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.viewmodel.ShiftPulseDashboardData
 import com.example.viewmodel.ShiftPulseViewModel
@@ -136,6 +151,7 @@ import kotlinx.coroutines.launch
 
 const val ROUTE_SHIFT = "shift"
 const val ROUTE_DASHBOARD = "dashboard"
+const val ROUTE_TOP_PERFORMERS = "top_performers"
 const val ROUTE_RESERVE = "reserve"
 const val ROUTE_QUESTS = "quests"
 const val ROUTE_HISTORY = "history"
@@ -143,6 +159,7 @@ const val ROUTE_HISTORY = "history"
 private data class NavDestinationItem(
     val route: String,
     val labelRes: Int,
+    val drawerTitle: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 )
@@ -151,30 +168,42 @@ private val TopDestinations = listOf(
     NavDestinationItem(
         route = ROUTE_SHIFT,
         labelRes = R.string.nav_shift,
+        drawerTitle = "Rider Status",
         selectedIcon = Icons.Rounded.DonutLarge,
         unselectedIcon = Icons.Outlined.DonutLarge
     ),
     NavDestinationItem(
         route = ROUTE_DASHBOARD,
         labelRes = R.string.nav_dashboard,
+        drawerTitle = "Lifetime Earnings",
         selectedIcon = Icons.Rounded.BarChart,
         unselectedIcon = Icons.Outlined.BarChart
     ),
     NavDestinationItem(
+        route = ROUTE_TOP_PERFORMERS,
+        labelRes = R.string.nav_top_performers,
+        drawerTitle = "Top Days & Restaurants",
+        selectedIcon = Icons.Rounded.Leaderboard,
+        unselectedIcon = Icons.Outlined.Leaderboard
+    ),
+    NavDestinationItem(
         route = ROUTE_RESERVE,
         labelRes = R.string.nav_reserve,
+        drawerTitle = "Wallet & Reserve",
         selectedIcon = Icons.Rounded.AccountBalanceWallet,
         unselectedIcon = Icons.Outlined.AccountBalanceWallet
     ),
     NavDestinationItem(
         route = ROUTE_QUESTS,
         labelRes = R.string.nav_quests,
+        drawerTitle = "Quest Details",
         selectedIcon = Icons.Rounded.EmojiEvents,
         unselectedIcon = Icons.Outlined.EmojiEvents
     ),
     NavDestinationItem(
         route = ROUTE_HISTORY,
         labelRes = R.string.nav_history,
+        drawerTitle = "Shift & Order History",
         selectedIcon = Icons.Rounded.TwoWheeler,
         unselectedIcon = Icons.Outlined.TwoWheeler
     )
@@ -245,6 +274,7 @@ private fun AuthenticatedShiftPulseShell(
         derivedStateOf { TopDestinations.getOrElse(pagerState.currentPage) { TopDestinations[0] }.route }
     }
     val snackbarHostState = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semanticColors = LocalShiftPulseColors.current
     val context = LocalContext.current
     val view = androidx.compose.ui.platform.LocalView.current
@@ -336,74 +366,234 @@ private fun AuthenticatedShiftPulseShell(
         }
     }
 
-    BackHandler(enabled = currentPage != 0) {
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
+    BackHandler(enabled = !drawerState.isOpen && currentPage != 0) {
         navigateToPage(0)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onSizeChanged { size ->
-                if (containerWidthPx != size.width) {
-                    containerWidthPx = size.width
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.width(304.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 16.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(semanticColors.headerOrangeDeep)
+                            .padding(horizontal = 20.dp, vertical = 22.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "Foodi Bangladesh",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = currentUser.displayName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = currentUser.email ?: "Cloud Synced Rider",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val drawerItemColors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = semanticColors.peachSoft,
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        unselectedContainerColor = Color.Transparent,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    TopDestinations.forEachIndexed { index, item ->
+                        val selected = currentPage == index
+                        NavigationDrawerItem(
+                            selected = selected,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                navigateToPage(index)
+                            },
+                            colors = drawerItemColors,
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                    contentDescription = null
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = item.drawerTitle,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("drawer_${item.route}")
+                        )
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        color = semanticColors.subtleBorder
+                    )
+
+                    if (uiState is UiState.Success) {
+                        NavigationDrawerItem(
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                showExportPdfDialog = true
+                            },
+                            colors = drawerItemColors,
+                            icon = {
+                                Icon(imageVector = Icons.Rounded.PictureAsPdf, contentDescription = null)
+                            },
+                            label = { Text("Export Filtered PDF", fontWeight = FontWeight.Medium) },
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("drawer_export_pdf")
+                        )
+                    }
+
+                    NavigationDrawerItem(
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            onToggleTheme()
+                        },
+                        colors = drawerItemColors,
+                        icon = {
+                            Icon(
+                                imageVector = if (isDarkThemeActive) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                contentDescription = null
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (isDarkThemeActive) "Switch to Light Mode" else "Switch to Dark Mode",
+                                fontWeight = FontWeight.Medium
+                            )
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("drawer_toggle_theme")
+                    )
+
+                    NavigationDrawerItem(
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showAccountDialog = true
+                        },
+                        colors = drawerItemColors,
+                        icon = {
+                            Icon(imageVector = Icons.Rounded.AccountCircle, contentDescription = null)
+                        },
+                        label = { Text("Rider Account & Sync", fontWeight = FontWeight.Medium) },
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                            .testTag("drawer_account")
+                    )
                 }
             }
+        }
     ) {
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            topBar = {
-                val isOrangeHeader = currentRoute == ROUTE_SHIFT || currentRoute == ROUTE_RESERVE || currentRoute == ROUTE_HISTORY
-                val barBgColor = when (currentRoute) {
-                    ROUTE_SHIFT, ROUTE_RESERVE -> semanticColors.headerOrangeDeep
-                    ROUTE_HISTORY -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.background
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { size ->
+                    if (containerWidthPx != size.width) {
+                        containerWidthPx = size.width
+                    }
                 }
-                val barContentColor = if (isOrangeHeader) Color.White else MaterialTheme.colorScheme.onBackground
-                val circleBtnBg = if (isOrangeHeader) {
-                    Color.White.copy(alpha = 0.2f)
-                } else {
-                    semanticColors.cardElevated
-                }
-                val screenTitle = when (currentRoute) {
-                    ROUTE_SHIFT -> "Rider Status"
-                    ROUTE_DASHBOARD -> "Lifetime earnings"
-                    ROUTE_RESERVE -> "Wallet"
-                    ROUTE_QUESTS -> "Quest Details"
-                    ROUTE_HISTORY -> "History"
-                    else -> stringResource(R.string.app_name)
-                }
+        ) {
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                containerColor = MaterialTheme.colorScheme.background,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                topBar = {
+                    val isOrangeHeader = currentRoute == ROUTE_SHIFT || currentRoute == ROUTE_RESERVE || currentRoute == ROUTE_HISTORY
+                    val barBgColor = when (currentRoute) {
+                        ROUTE_SHIFT, ROUTE_RESERVE -> semanticColors.headerOrangeDeep
+                        ROUTE_HISTORY -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.background
+                    }
+                    val barContentColor = if (isOrangeHeader) Color.White else MaterialTheme.colorScheme.onBackground
+                    val circleBtnBg = if (isOrangeHeader) {
+                        Color.White.copy(alpha = 0.2f)
+                    } else {
+                        semanticColors.cardElevated
+                    }
+                    val screenTitle = when (currentRoute) {
+                        ROUTE_SHIFT -> "Rider Status"
+                        ROUTE_DASHBOARD -> "Lifetime earnings"
+                        ROUTE_TOP_PERFORMERS -> "Top Days & Spots"
+                        ROUTE_RESERVE -> "Wallet"
+                        ROUTE_QUESTS -> "Quest Details"
+                        ROUTE_HISTORY -> "History"
+                        else -> stringResource(R.string.app_name)
+                    }
 
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = barBgColor,
-                        titleContentColor = barContentColor
-                    ),
-                    navigationIcon = {
-                        Box(
-                            modifier = Modifier.padding(start = 12.dp, end = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                color = circleBtnBg,
-                                shape = CircleShape,
-                                modifier = Modifier.size(40.dp)
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = barBgColor,
+                            titleContentColor = barContentColor
+                        ),
+                        navigationIcon = {
+                            Box(
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                IconButton(
-                                    onClick = { showAccountDialog = true },
-                                    modifier = Modifier.testTag("header_drawer_button")
+                                Surface(
+                                    color = circleBtnBg,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(40.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Menu,
-                                        contentDescription = stringResource(R.string.cd_account_menu),
-                                        tint = barContentColor,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    IconButton(
+                                        onClick = { scope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("header_drawer_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Menu,
+                                            contentDescription = "Open navigation menu",
+                                            tint = barContentColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    },
+                        },
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -514,6 +704,7 @@ private fun AuthenticatedShiftPulseShell(
                                     label = {
                                         Text(
                                             text = stringResource(item.labelRes),
+                                            fontSize = 11.sp,
                                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
                                             softWrap = false,
@@ -608,6 +799,7 @@ private fun AuthenticatedShiftPulseShell(
                                 label = {
                                     Text(
                                         text = stringResource(item.labelRes),
+                                        fontSize = 11.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
                                         softWrap = false,
@@ -717,6 +909,26 @@ private fun AuthenticatedShiftPulseShell(
                                         onSelectFilterPreset = { viewModel.setFilterPreset(it) },
                                         onOpenCustomFilter = { showCustomTimeFilterDialog = true },
                                         onOpenExportPdf = { showExportPdfDialog = true },
+                                        onStartShiftClick = { showStartShiftDialog = true }
+                                    )
+                                }
+
+                                ROUTE_TOP_PERFORMERS -> {
+                                    TopPerformersScreen(
+                                        data = data,
+                                        onSelectFilterPreset = { viewModel.setFilterPreset(it) },
+                                        onOpenCustomFilter = { showCustomTimeFilterDialog = true },
+                                        onOpenExportPdf = { showExportPdfDialog = true },
+                                        onInspectDay = { dayStartMs ->
+                                            viewModel.setCustomFilterRange(
+                                                startMillis = dayStartMs,
+                                                endMillis = FoodiDailyQuestSpec.dayEndMillis(dayStartMs)
+                                            )
+                                            val historyPage = TopDestinations.indexOfFirst { it.route == ROUTE_HISTORY }
+                                            if (historyPage >= 0) {
+                                                navigateToPage(historyPage)
+                                            }
+                                        },
                                         onStartShiftClick = { showStartShiftDialog = true }
                                     )
                                 }
@@ -1076,6 +1288,7 @@ private fun AuthenticatedShiftPulseShell(
                 }
             }
         }
+    }
     }
 
     if (showAccountDialog) {
