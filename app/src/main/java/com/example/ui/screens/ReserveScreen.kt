@@ -37,16 +37,22 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
@@ -81,6 +88,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.Formatters
+import com.example.model.IncomeVsStoredComparison
+import com.example.model.LentRecord
 import com.example.model.VaultTransaction
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
@@ -89,11 +98,30 @@ import com.example.ui.theme.TabularHeroNumberStyle
 import com.example.ui.theme.TabularSmallStyle
 import com.example.viewmodel.ShiftPulseDashboardData
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private enum class WalletSectionTab(val label: String) {
+    LEDGER("Reserve Ledger"),
+    LENT("Money Lent")
+}
+
+private enum class ComparisonScope(val label: String) {
+    TODAY("Today"),
+    FILTER("Filter"),
+    ALL_TIME("All Time")
+}
 
 private enum class ReserveFilter(val label: String) {
     ALL("All"),
     STORED("Stored"),
     DISBURSED("Disbursed")
+}
+
+private enum class LentFilter(val label: String) {
+    OUTSTANDING("Pending"),
+    OVERDUE("Overdue"),
+    RETURNED("Returned"),
+    ALL("All")
 }
 
 @Composable
@@ -104,6 +132,10 @@ fun ReserveScreen(
     onOpenDisburseVaultDialog: () -> Unit,
     onEditVaultTransaction: (VaultTransaction) -> Unit,
     onDeleteVaultTransaction: (VaultTransaction) -> Unit,
+    onOpenAddLentDialog: () -> Unit,
+    onEditLentRecord: (LentRecord) -> Unit,
+    onRepayLentRecord: (LentRecord) -> Unit,
+    onDeleteLentRecord: (LentRecord) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semanticColors = LocalShiftPulseColors.current
@@ -111,14 +143,31 @@ fun ReserveScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val vault = data.vaultSummary
+    val lent = data.lentSummary
+    val comparison = data.incomeVsStored
+    val nowMillis = remember(lent.records.size, vault.transactions.size) { System.currentTimeMillis() }
+
+    var activeSection by rememberSaveable { mutableStateOf(WalletSectionTab.LEDGER) }
+    var comparisonScope by rememberSaveable { mutableStateOf(ComparisonScope.ALL_TIME) }
     var activeFilter by rememberSaveable { mutableStateOf(ReserveFilter.ALL) }
+    var activeLentFilter by rememberSaveable { mutableStateOf(LentFilter.OUTSTANDING) }
     var pendingDeleteTarget by remember { mutableStateOf<VaultTransaction?>(null) }
+    var pendingDeleteLentTarget by remember { mutableStateOf<LentRecord?>(null) }
 
     val filteredTransactions = remember(vault.transactions, activeFilter) {
         when (activeFilter) {
             ReserveFilter.ALL -> vault.transactions
             ReserveFilter.STORED -> vault.transactions.filter { it.isDepositEntry() }
             ReserveFilter.DISBURSED -> vault.transactions.filter { it.isDisbursementEntry() }
+        }
+    }
+
+    val filteredLentRecords = remember(lent.records, activeLentFilter, nowMillis) {
+        when (activeLentFilter) {
+            LentFilter.OUTSTANDING -> lent.records.filter { !it.isReturnedEntry() }
+            LentFilter.OVERDUE -> lent.records.filter { it.isOverdue(nowMillis) }
+            LentFilter.RETURNED -> lent.records.filter { it.isReturnedEntry() }
+            LentFilter.ALL -> lent.records
         }
     }
 
@@ -140,7 +189,7 @@ fun ReserveScreen(
                 .fillMaxSize(),
             contentPadding = PaddingValues(bottom = 14.dp)
         ) {
-            // 1. Overlapping Foodi Burnt-Orange Gradient Header + Floating White Balance Card (Screenshot 3)
+            // 1. Overlapping Foodi Burnt-Orange Gradient Header + Floating Balance Card
             item(key = "wallet_hero_header", contentType = "hero_card") {
                 val primaryColor = MaterialTheme.colorScheme.primary
                 val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
@@ -254,12 +303,12 @@ fun ReserveScreen(
                 }
             }
 
-            // 2. Two Muted Gray Summary Cards Side-by-Side (Exact Screenshot 3 Row Below Hero Card)
+            // 2. Two Muted Gray Summary Cards Side-by-Side (Total Stored & Money Lent Out)
             item(key = "wallet_kpi_cards", contentType = "kpi_row") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     FoodiWalletStatCard(
@@ -267,122 +316,287 @@ fun ReserveScreen(
                         subtitle = "Total Stored (${vault.depositCount})",
                         value = Formatters.formatTk(vault.totalStoredCents),
                         onClick = {
+                            activeSection = WalletSectionTab.LEDGER
                             activeFilter = ReserveFilter.STORED
-                            scope.launch { listState.animateScrollToItem(3) }
+                            scope.launch { listState.animateScrollToItem(4) }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("wallet_kpi_stored")
                     )
                     FoodiWalletStatCard(
-                        icon = Icons.Rounded.History,
-                        subtitle = if (vault.transactions.isNotEmpty()) {
-                            "Disbursed (${vault.disbursementCount})"
+                        icon = Icons.Rounded.Payments,
+                        subtitle = when {
+                            lent.overdueLoansCount > 0 -> "${lent.activeLoansCount} active · ${lent.overdueLoansCount} overdue"
+                            lent.activeLoansCount > 0 -> "${lent.activeLoansCount} pending to return"
+                            else -> "Tap to track lent cash"
+                        },
+                        value = if (lent.totalOutstandingCents > 0L) {
+                            Formatters.formatTk(lent.totalOutstandingCents)
                         } else {
-                            "No activity yet"
+                            "Lent Out"
                         },
-                        value = "Transactions",
                         onClick = {
-                            activeFilter = ReserveFilter.ALL
-                            scope.launch { listState.animateScrollToItem(3) }
+                            activeSection = WalletSectionTab.LENT
+                            scope.launch { listState.animateScrollToItem(4) }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("wallet_kpi_lent")
+                    )
+                }
+            }
+
+            // 3. Income vs Stored Cash Comparison Card
+            item(key = "income_vs_stored_card", contentType = "comparison_card") {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    IncomeVsStoredComparisonCard(
+                        comparison = comparison,
+                        selectedScope = comparisonScope,
+                        onSelectScope = { comparisonScope = it }
                     )
                 }
             }
 
             item(key = "band_1", contentType = "band") {
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 FoodiSectionDivider()
             }
 
-            // 3. Reserve Ledger Header & Filters
-            item(key = "reserve_ledger_header", contentType = "section_header") {
+            // 4. Segmented Tab Switcher: Reserve Ledger | Money Lent
+            item(key = "wallet_section_switcher", contentType = "section_switcher") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = semanticColors.cardElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Reserve Transactions (${filteredTransactions.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        OutlinedButton(
-                            onClick = onOpenStoreVaultDialog,
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, semanticColors.subtleBorder),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        Row(
                             modifier = Modifier
-                                .height(38.dp)
-                                .testTag("reserve_add_entry_button")
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add Entry", style = MaterialTheme.typography.labelMedium)
+                            WalletSectionTab.entries.forEach { tab ->
+                                val selected = activeSection == tab
+                                val badgeSuffix = when (tab) {
+                                    WalletSectionTab.LEDGER -> " (${vault.transactions.size})"
+                                    WalletSectionTab.LENT -> if (lent.activeLoansCount > 0) " (${lent.activeLoansCount})" else ""
+                                }
+                                Surface(
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { activeSection = tab }
+                                        .testTag("wallet_tab_${tab.name.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = "${tab.label}$badgeSuffix",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ReserveFilter.entries.forEach { filter ->
-                            val count = when (filter) {
-                                ReserveFilter.ALL -> vault.transactions.size
-                                ReserveFilter.STORED -> vault.depositCount
-                                ReserveFilter.DISBURSED -> vault.disbursementCount
-                            }
-                            FilterChip(
-                                selected = activeFilter == filter,
-                                onClick = { activeFilter = filter },
-                                label = { Text("${filter.label} ($count)") },
-                                modifier = Modifier.testTag("reserve_filter_${filter.name.lowercase()}")
+                    if (activeSection == WalletSectionTab.LEDGER) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Reserve Transactions (${filteredTransactions.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
                             )
+                            OutlinedButton(
+                                onClick = onOpenStoreVaultDialog,
+                                shape = RoundedCornerShape(20.dp),
+                                border = BorderStroke(1.dp, semanticColors.subtleBorder),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("reserve_add_entry_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Entry", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ReserveFilter.entries.forEach { filter ->
+                                val count = when (filter) {
+                                    ReserveFilter.ALL -> vault.transactions.size
+                                    ReserveFilter.STORED -> vault.depositCount
+                                    ReserveFilter.DISBURSED -> vault.disbursementCount
+                                }
+                                FilterChip(
+                                    selected = activeFilter == filter,
+                                    onClick = { activeFilter = filter },
+                                    label = { Text("${filter.label} ($count)") },
+                                    modifier = Modifier.testTag("reserve_filter_${filter.name.lowercase()}")
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Money Lent (${filteredLentRecords.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "To receive: ${Formatters.formatTk(lent.totalOutstandingCents)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (lent.overdueLoansCount > 0) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        semanticColors.basePay
+                                    }
+                                )
+                            }
+                            Button(
+                                onClick = onOpenAddLentDialog,
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("lent_add_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Lend Money", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LentFilter.entries.forEach { filter ->
+                                val count = when (filter) {
+                                    LentFilter.OUTSTANDING -> lent.activeLoansCount
+                                    LentFilter.OVERDUE -> lent.overdueLoansCount
+                                    LentFilter.RETURNED -> lent.returnedLoansCount
+                                    LentFilter.ALL -> lent.records.size
+                                }
+                                FilterChip(
+                                    selected = activeLentFilter == filter,
+                                    onClick = { activeLentFilter = filter },
+                                    label = { Text("${filter.label} ($count)") },
+                                    modifier = Modifier.testTag("lent_filter_${filter.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (filteredTransactions.isEmpty()) {
-                item(key = "reserve_empty", contentType = "empty_card") {
-                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        EmptyShiftCard(
-                            title = if (vault.transactions.isEmpty()) {
-                                "Start saving your daily earnings"
-                            } else {
-                                "No ${activeFilter.label.lowercase()} entries yet"
-                            },
-                            subtitle = if (vault.transactions.isEmpty()) {
-                                "Store an amount after every shift or end of day and disburse all together whenever you need."
-                            } else {
-                                "Switch filter above or add a new entry."
-                            },
-                            actionLabel = "Store Daily Amount",
-                            onAction = onOpenStoreVaultDialog
-                        )
+            // 5. Active Ledger Items
+            if (activeSection == WalletSectionTab.LEDGER) {
+                if (filteredTransactions.isEmpty()) {
+                    item(key = "reserve_empty", contentType = "empty_card") {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            EmptyShiftCard(
+                                title = if (vault.transactions.isEmpty()) {
+                                    "Start saving your daily earnings"
+                                } else {
+                                    "No ${activeFilter.label.lowercase()} entries yet"
+                                },
+                                subtitle = if (vault.transactions.isEmpty()) {
+                                    "Store an amount after every shift or end of day and disburse all together whenever you need."
+                                } else {
+                                    "Switch filter above or add a new entry."
+                                },
+                                actionLabel = "Store Daily Amount",
+                                onAction = onOpenStoreVaultDialog
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = filteredTransactions,
+                        key = { it.id },
+                        contentType = { "vault_tx" }
+                    ) { tx ->
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            ReserveTransactionCard(
+                                tx = tx,
+                                onEdit = { onEditVaultTransaction(tx) },
+                                onDelete = { pendingDeleteTarget = tx },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
                     }
                 }
             } else {
-                items(
-                    items = filteredTransactions,
-                    key = { it.id },
-                    contentType = { "vault_tx" }
-                ) { tx ->
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        ReserveTransactionCard(
-                            tx = tx,
-                            onEdit = { onEditVaultTransaction(tx) },
-                            onDelete = { pendingDeleteTarget = tx },
-                            modifier = Modifier.animateItem()
-                        )
+                if (filteredLentRecords.isEmpty()) {
+                    item(key = "lent_empty", contentType = "empty_card") {
+                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            EmptyShiftCard(
+                                title = if (lent.records.isEmpty()) {
+                                    "No money lent tracked yet"
+                                } else {
+                                    "No ${activeLentFilter.label.lowercase()} loans"
+                                },
+                                subtitle = if (lent.records.isEmpty()) {
+                                    "Record who you gave money to, when you gave it, and the date to get it back."
+                                } else {
+                                    "Switch filter above or record a new loan."
+                                },
+                                actionLabel = "Lend Money",
+                                onAction = onOpenAddLentDialog
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = filteredLentRecords,
+                        key = { it.id },
+                        contentType = { "lent_record" }
+                    ) { record ->
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            LentRecordCard(
+                                record = record,
+                                nowMillis = nowMillis,
+                                onGotBackClick = { onRepayLentRecord(record) },
+                                onEdit = { onEditLentRecord(record) },
+                                onDelete = { pendingDeleteLentTarget = record },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
                     }
                 }
             }
@@ -420,6 +634,606 @@ fun ReserveScreen(
                 }
             }
         )
+    }
+
+    pendingDeleteLentTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLentTarget = null },
+            title = { Text("Delete Lent Record?") },
+            text = {
+                Text(
+                    "Remove the record for ${target.borrowerName} (${Formatters.formatTk(target.amountCents)})?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteLentTarget = null
+                        onDeleteLentRecord(target)
+                    },
+                    modifier = Modifier.testTag("lent_confirm_delete_btn")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pendingDeleteLentTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun IncomeVsStoredComparisonCard(
+    comparison: IncomeVsStoredComparison,
+    selectedScope: ComparisonScope,
+    onSelectScope: (ComparisonScope) -> Unit
+) {
+    val semanticColors = LocalShiftPulseColors.current
+
+    val incomeCents: Long
+    val storedCents: Long
+    val scopeSubtitle: String
+    val differenceCents: Long
+
+    when (selectedScope) {
+        ComparisonScope.TODAY -> {
+            incomeCents = comparison.todayIncomeCents
+            storedCents = comparison.todayStoredCents
+            differenceCents = comparison.todayDifferenceCents
+            scopeSubtitle = "Today's pay vs. stored today"
+        }
+        ComparisonScope.FILTER -> {
+            incomeCents = comparison.filteredIncomeCents
+            storedCents = comparison.filteredStoredCents
+            differenceCents = comparison.filteredDifferenceCents
+            scopeSubtitle = comparison.filterLabel.ifBlank { "Active time filter" }
+        }
+        ComparisonScope.ALL_TIME -> {
+            incomeCents = comparison.lifetimeIncomeCents
+            storedCents = comparison.lifetimeStoredCents
+            differenceCents = comparison.lifetimeIncomeVsStoredDiffCents
+            scopeSubtitle = "Lifetime earnings vs. stored reserve & cash held"
+        }
+    }
+
+    val maxBarBase = maxOf(incomeCents, storedCents, comparison.currentCashHeldCents, 1L)
+    val incomeFraction = (incomeCents.toFloat() / maxBarBase.toFloat()).coerceIn(0f, 1f)
+    val storedFraction = (storedCents.toFloat() / maxBarBase.toFloat()).coerceIn(0f, 1f)
+
+    val diffColor: Color
+    val diffHeadline: String
+    val diffExplanation: String
+
+    when {
+        differenceCents > 0L -> {
+            diffColor = MaterialTheme.colorScheme.primary
+            diffHeadline = "+${Formatters.formatTk(differenceCents)}"
+            diffExplanation = "Earning is higher than stored"
+        }
+        differenceCents < 0L -> {
+            diffColor = semanticColors.basePay
+            diffHeadline = Formatters.formatTk(abs(differenceCents))
+            diffExplanation = "Stored exceeds period earnings"
+        }
+        else -> {
+            diffColor = semanticColors.basePay
+            diffHeadline = "TK 0"
+            diffExplanation = "Earnings match stored exactly"
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, semanticColors.subtleBorder),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("income_vs_stored_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = semanticColors.peachSoft,
+                        shape = CircleShape,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CompareArrows,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = "Income vs. Stored",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = scopeSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ComparisonScope.entries.forEach { scopeOption ->
+                    val isSelected = selectedScope == scopeOption
+                    Surface(
+                        color = if (isSelected) semanticColors.peachSoft else semanticColors.cardElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else semanticColors.subtleBorder
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectScope(scopeOption) }
+                            .testTag("comparison_scope_${scopeOption.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = scopeOption.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = semanticColors.cardElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Earned",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = Formatters.formatTk(incomeCents),
+                            style = TabularSmallStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        LinearProgressIndicator(
+                            progress = { incomeFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = semanticColors.subtleBorder
+                        )
+                    }
+                }
+
+                Surface(
+                    color = semanticColors.cardElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Stored",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = Formatters.formatTk(storedCents),
+                            style = TabularSmallStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = semanticColors.basePay
+                        )
+                        LinearProgressIndicator(
+                            progress = { storedFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = semanticColors.basePay,
+                            trackColor = semanticColors.subtleBorder
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = if (differenceCents > 0L) semanticColors.peachSoft else semanticColors.emeraldSoft,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Difference (Earning − Stored)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = diffExplanation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = diffHeadline,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = diffColor,
+                        modifier = Modifier.testTag("comparison_difference_value")
+                    )
+                }
+            }
+
+            HorizontalDivider(color = semanticColors.subtleBorder.copy(alpha = 0.7f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                ComparisonBreakdownRow(
+                    label = "Cash you have now (in reserve)",
+                    value = Formatters.formatTk(comparison.currentCashHeldCents),
+                    valueColor = semanticColors.basePay
+                )
+                ComparisonBreakdownRow(
+                    label = "Earning vs. Cash in hand gap",
+                    value = Formatters.formatTk(comparison.lifetimeIncomeVsCashDiffCents),
+                    valueColor = if (comparison.lifetimeIncomeVsCashDiffCents > 0L) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        semanticColors.basePay
+                    }
+                )
+                if (comparison.pendingLentCents > 0L) {
+                    ComparisonBreakdownRow(
+                        label = "Lent out (to receive back)",
+                        value = Formatters.formatTk(comparison.pendingLentCents),
+                        valueColor = MaterialTheme.colorScheme.primary
+                    )
+                    ComparisonBreakdownRow(
+                        label = "Reserve cash + Pending lent",
+                        value = Formatters.formatTk(comparison.effectiveCashWithLentCents),
+                        valueColor = MaterialTheme.colorScheme.onSurface,
+                        isBold = true
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComparisonBreakdownRow(
+    label: String,
+    value: String,
+    valueColor: Color,
+    isBold: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (isBold) FontWeight.SemiBold else FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = TabularSmallStyle,
+            fontWeight = FontWeight.Bold,
+            color = valueColor
+        )
+    }
+}
+
+@Composable
+private fun LentRecordCard(
+    record: LentRecord,
+    nowMillis: Long,
+    onGotBackClick: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val semanticColors = LocalShiftPulseColors.current
+    val isReturned = record.isReturnedEntry()
+    val isOverdue = record.isOverdue(nowMillis)
+    val remainingCents = record.outstandingCents
+    val repaidFraction = remember(record.amountCents, record.returnedAmountCents) {
+        if (record.amountCents <= 0L) 0f
+        else (record.returnedAmountCents.toFloat() / record.amountCents.toFloat()).coerceIn(0f, 1f)
+    }
+
+    val badgeBg: Color
+    val badgeFg: Color
+    val badgeLabel: String
+    val badgeIcon: ImageVector
+
+    when {
+        isReturned -> {
+            badgeBg = semanticColors.emeraldSoft
+            badgeFg = semanticColors.basePay
+            badgeLabel = "Returned"
+            badgeIcon = Icons.Rounded.CheckCircle
+        }
+        isOverdue -> {
+            badgeBg = semanticColors.alertRedSoft
+            badgeFg = MaterialTheme.colorScheme.error
+            badgeLabel = "Overdue"
+            badgeIcon = Icons.Rounded.WarningAmber
+        }
+        else -> {
+            badgeBg = semanticColors.peachSoft
+            badgeFg = MaterialTheme.colorScheme.primary
+            badgeLabel = "Pending"
+            badgeIcon = Icons.Rounded.Schedule
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (isOverdue) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else semanticColors.subtleBorder
+        ),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("lent_record_${record.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(badgeBg, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = badgeFg,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = record.borrowerName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (record.borrowerPhone.isNotBlank()) {
+                            Text(
+                                text = record.borrowerPhone,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = Formatters.formatTk(if (isReturned) record.amountCents else remainingCents),
+                        style = TabularSmallStyle.copy(fontSize = 16.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = if (isReturned) semanticColors.basePay else badgeFg
+                    )
+                    Surface(
+                        color = badgeBg,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = badgeIcon,
+                                contentDescription = null,
+                                tint = badgeFg,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeFg
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (record.returnedAmountCents > 0L && !isReturned) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { repaidFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = semanticColors.basePay,
+                        trackColor = semanticColors.subtleBorder
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Paid ${Formatters.formatTk(record.returnedAmountCents)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = semanticColors.basePay
+                        )
+                        Text(
+                            text = "Total lent ${Formatters.formatTk(record.amountCents)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = semanticColors.cardElevated,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Given ${Formatters.formatDateShort(record.lentAtMillis)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val rightDateText = if (isReturned && record.returnedAtMillis != null) {
+                        "Returned ${Formatters.formatDateShort(record.returnedAtMillis)}"
+                    } else {
+                        "Get back ${Formatters.formatDateShort(record.dueBackAtMillis)}"
+                    }
+                    Text(
+                        text = rightDateText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (record.note.isNotBlank()) {
+                Text(
+                    text = record.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!isReturned) {
+                    Button(
+                        onClick = onGotBackClick,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = semanticColors.emeraldSoft,
+                            contentColor = semanticColors.basePay
+                        ),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .testTag("lent_got_back_${record.id}")
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Got Back", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("lent_edit_${record.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.cd_edit_item),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("lent_delete_${record.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.cd_delete_item),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

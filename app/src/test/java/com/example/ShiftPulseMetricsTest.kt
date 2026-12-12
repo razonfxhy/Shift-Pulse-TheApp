@@ -5,6 +5,7 @@ import com.example.model.DateTimeFilter
 import com.example.model.DeliveryOrder
 import com.example.model.FoodiDailyQuestSpec
 import com.example.model.Formatters
+import com.example.model.LentRecord
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
 import com.example.model.ShiftRecord
@@ -417,5 +418,116 @@ class ShiftPulseMetricsTest {
         assertFalse(InAppUpdateManager.isNewerVersion("v1.2", "1.2.0"))
         assertFalse(InAppUpdateManager.isNewerVersion("v1.1.9", "1.2.0"))
         assertFalse(InAppUpdateManager.isNewerVersion("v0.9.5", "1.0.0"))
+    }
+
+    @Test
+    fun `computeLentSummary and computeIncomeVsStored calculate gaps, overdue loans, and receivable accurately`() {
+        val cal = Calendar.getInstance()
+        cal.set(2026, Calendar.DECEMBER, 10, 14, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val now = cal.timeInMillis
+
+        val orders = listOf(
+            DeliveryOrder(
+                id = "o_yesterday",
+                basePayCents = 100_000L, // ৳1,000 yesterday
+                tipCents = 10_000L,      // ৳100 yesterday
+                completedAtMillis = now - 86_400_000L
+            ),
+            DeliveryOrder(
+                id = "o_today",
+                basePayCents = 80_000L,  // ৳800 today
+                tipCents = 10_000L,      // ৳100 today
+                completedAtMillis = now - 3_600_000L
+            )
+        )
+        val quests = listOf(
+            QuestBonus(
+                id = "q_today",
+                bonusAmountCents = 10_000L, // ৳100 today
+                status = QuestBonus.STATUS_CLAIMED,
+                earnedAtMillis = now - 1_800_000L
+            )
+        )
+        val vaultTx = listOf(
+            VaultTransaction(
+                id = "v1",
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = 90_000L, // ৳900 stored yesterday
+                occurredAtMillis = now - 80_000_000L
+            ),
+            VaultTransaction(
+                id = "v2",
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = 60_000L, // ৳600 stored today
+                occurredAtMillis = now - 600_000L
+            ),
+            VaultTransaction(
+                id = "v3",
+                type = VaultTransaction.TYPE_DISBURSEMENT,
+                amountCents = 30_000L, // ৳300 disbursed today
+                occurredAtMillis = now - 300_000L
+            )
+        )
+        val lentRecords = listOf(
+            LentRecord(
+                id = "l_overdue",
+                borrowerName = "Rahim",
+                amountCents = 50_000L,
+                returnedAmountCents = 20_000L,
+                lentAtMillis = now - 5 * 86_400_000L,
+                dueBackAtMillis = now - 86_400_000L,
+                status = LentRecord.STATUS_OUTSTANDING
+            ),
+            LentRecord(
+                id = "l_active",
+                borrowerName = "Karim",
+                amountCents = 40_000L,
+                returnedAmountCents = 0L,
+                lentAtMillis = now - 86_400_000L,
+                dueBackAtMillis = now + 3 * 86_400_000L,
+                status = LentRecord.STATUS_OUTSTANDING
+            ),
+            LentRecord(
+                id = "l_returned",
+                borrowerName = "Rahim",
+                amountCents = 25_000L,
+                returnedAmountCents = 25_000L,
+                lentAtMillis = now - 10 * 86_400_000L,
+                dueBackAtMillis = now - 7 * 86_400_000L,
+                returnedAtMillis = now - 6 * 86_400_000L,
+                status = LentRecord.STATUS_RETURNED
+            )
+        )
+
+        val filter = DateTimeFilter(preset = TimeFilterPreset.TODAY)
+        val vaultSummary = MetricsCalculator.computeVaultSummary(vaultTx, filter, now)
+        val lentSummary = MetricsCalculator.computeLentSummary(lentRecords, now)
+        val comparison = MetricsCalculator.computeIncomeVsStored(
+            orders = orders,
+            quests = quests,
+            vaultSummary = vaultSummary,
+            lentSummary = lentSummary,
+            filter = filter,
+            nowMillis = now
+        )
+
+        assertEquals(70_000L, lentSummary.totalOutstandingCents) // 30k + 40k
+        assertEquals(2, lentSummary.activeLoansCount)
+        assertEquals(1, lentSummary.overdueLoansCount)
+        assertEquals(1, lentSummary.returnedLoansCount)
+        assertEquals(listOf("Rahim", "Karim"), lentSummary.borrowerSuggestions)
+
+        assertEquals(100_000L, comparison.todayIncomeCents) // 90k orders + 10k quest
+        assertEquals(60_000L, comparison.todayStoredCents)
+        assertEquals(40_000L, comparison.todayDifferenceCents)
+
+        assertEquals(210_000L, comparison.lifetimeIncomeCents)
+        assertEquals(150_000L, comparison.lifetimeStoredCents)
+        assertEquals(120_000L, comparison.currentCashHeldCents) // 150k - 30k
+        assertEquals(60_000L, comparison.lifetimeIncomeVsStoredDiffCents)
+        assertEquals(90_000L, comparison.lifetimeIncomeVsCashDiffCents)
+        assertEquals(70_000L, comparison.pendingLentCents)
+        assertEquals(190_000L, comparison.effectiveCashWithLentCents) // 120k + 70k
     }
 }

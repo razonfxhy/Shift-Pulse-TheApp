@@ -116,6 +116,7 @@ import com.example.export.PdfReportData
 import com.example.export.PdfReportExporter
 import com.example.model.DeliveryOrder
 import com.example.model.FoodiDailyQuestSpec
+import com.example.model.LentRecord
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
 import com.example.model.ShiftRecord
@@ -125,12 +126,14 @@ import com.example.model.VaultTransaction
 import com.example.ui.components.AccountSyncDialog
 import com.example.ui.components.AddEditOrderDialog
 import com.example.ui.components.AddEditQuestDialog
+import com.example.ui.components.AddOrEditLentDialog
 import com.example.ui.components.CustomTimeFilterDialog
 import com.example.ui.components.DisburseVaultDialog
 import com.example.ui.components.EditDailyQuestGoalsDialog
 import com.example.ui.components.EndShiftDialog
 import com.example.ui.components.ExportPdfDialog
 import com.example.ui.components.LogOrEditShiftDialog
+import com.example.ui.components.RecordRepaymentDialog
 import com.example.ui.components.StartShiftDialog
 import com.example.ui.components.StoreOrEditVaultDialog
 import com.example.ui.screens.DashboardScreen
@@ -321,6 +324,9 @@ private fun AuthenticatedShiftPulseShell(
     var showStoreOrEditVaultDialog by remember { mutableStateOf(false) }
     var editingVaultTransaction by remember { mutableStateOf<VaultTransaction?>(null) }
     var showDisburseVaultDialog by remember { mutableStateOf(false) }
+    var showAddOrEditLentDialog by remember { mutableStateOf(false) }
+    var editingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
+    var repayingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -959,6 +965,20 @@ private fun AuthenticatedShiftPulseShell(
                                         },
                                         onDeleteVaultTransaction = { tx ->
                                             viewModel.deleteVaultTransaction(tx.id)
+                                        },
+                                        onOpenAddLentDialog = {
+                                            editingLentRecord = null
+                                            showAddOrEditLentDialog = true
+                                        },
+                                        onEditLentRecord = { rec ->
+                                            editingLentRecord = rec
+                                            showAddOrEditLentDialog = true
+                                        },
+                                        onRepayLentRecord = { rec ->
+                                            repayingLentRecord = rec
+                                        },
+                                        onDeleteLentRecord = { rec ->
+                                            viewModel.deleteLentRecord(rec.id)
                                         }
                                     )
                                 }
@@ -1284,6 +1304,56 @@ private fun AuthenticatedShiftPulseShell(
                                         occurredAtMillis = occurredAtMillis,
                                         note = note
                                     )
+                                }
+                            )
+                        }
+
+                        if (showAddOrEditLentDialog) {
+                            AddOrEditLentDialog(
+                                editingRecord = editingLentRecord,
+                                borrowerSuggestions = data.lentSummary.borrowerSuggestions,
+                                onDismiss = {
+                                    showAddOrEditLentDialog = false
+                                    editingLentRecord = null
+                                },
+                                onConfirm = { name, phone, amountCents, returnedCents, lentAtMs, dueBackAtMs, returnedAtMs, note ->
+                                    val existing = editingLentRecord
+                                    showAddOrEditLentDialog = false
+                                    editingLentRecord = null
+                                    if (existing != null) {
+                                        viewModel.updateLentRecord(
+                                            lentId = existing.id,
+                                            borrowerName = name,
+                                            borrowerPhone = phone,
+                                            amountCents = amountCents,
+                                            returnedAmountCents = returnedCents,
+                                            lentAtMillis = lentAtMs,
+                                            dueBackAtMillis = dueBackAtMs,
+                                            returnedAtMillisIfReturned = returnedAtMs,
+                                            note = note
+                                        )
+                                    } else {
+                                        viewModel.addLentRecord(
+                                            borrowerName = name,
+                                            borrowerPhone = phone,
+                                            amountCents = amountCents,
+                                            returnedAmountCents = returnedCents,
+                                            lentAtMillis = lentAtMs,
+                                            dueBackAtMillis = dueBackAtMs,
+                                            note = note
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
+                        repayingLentRecord?.let { target ->
+                            RecordRepaymentDialog(
+                                record = target,
+                                onDismiss = { repayingLentRecord = null },
+                                onConfirm = { additionalCents, occurredAtMs ->
+                                    repayingLentRecord = null
+                                    viewModel.recordLentRepayment(target, additionalCents, occurredAtMs)
                                 }
                             )
                         }

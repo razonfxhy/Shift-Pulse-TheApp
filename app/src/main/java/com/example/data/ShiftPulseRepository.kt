@@ -6,6 +6,7 @@ import com.example.model.DailyQuestTier
 import com.example.model.DeliveryOrder
 import com.example.model.DeliveryPlatform
 import com.example.model.FoodiDailyQuestSpec
+import com.example.model.LentRecord
 import com.example.model.QuestBonus
 import com.example.model.ShiftRecord
 import com.example.model.VaultTransaction
@@ -857,6 +858,183 @@ class ShiftPulseRepository(
             require(transactionId.isNotBlank()) { "Transaction ID required" }
             val docRef = db.collection("users").document(uid)
                 .collection("vaultTransactions").document(transactionId)
+            docPath = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeLentRecords(userId: String): Flow<List<LentRecord>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$uid/lentRecords"
+        emitAll(
+            db.collection("users").document(uid).collection("lentRecords")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        LentRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<LentRecord> { it.isReturnedEntry() }
+                            .thenBy { if (it.isReturnedEntry()) -(it.returnedAtMillis ?: it.lentAtMillis) else it.dueBackAtMillis }
+                            .thenByDescending { it.lentAtMillis }
+                    )
+                }
+                .flowOn(Dispatchers.Default)
+                .catch { error ->
+                    logStreamErrorIfActive(error, uid, path)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun addLentRecord(
+        borrowerName: String,
+        borrowerPhone: String,
+        amountCents: Long,
+        returnedAmountCents: Long,
+        lentAtMillis: Long,
+        dueBackAtMillis: Long,
+        note: String
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords"
+        return try {
+            val uid = requireUserId()
+            val cleanName = borrowerName.trim().take(80)
+            val cleanPhone = borrowerPhone.trim().take(30)
+            val cleanNote = note.trim().take(200)
+            require(cleanName.isNotEmpty()) { "Person name is required" }
+            require(amountCents in 1L..100_000_000L) { "Lent amount must be greater than ৳0" }
+            val safeReturned = returnedAmountCents.coerceIn(0L, amountCents)
+            require(lentAtMillis in 1L..4102444800000L) { "Invalid given date" }
+            require(dueBackAtMillis in lentAtMillis..4102444800000L) { "Return date must be on or after given date" }
+
+            val isReturned = safeReturned >= amountCents
+            val docRef = db.collection("users").document(uid).collection("lentRecords").document()
+            docPath = docRef.path
+            val payload = mutableMapOf<String, Any?>(
+                "userId" to uid,
+                "borrowerName" to cleanName,
+                "borrowerPhone" to cleanPhone,
+                "amountCents" to amountCents,
+                "returnedAmountCents" to safeReturned,
+                "lentAtMillis" to lentAtMillis,
+                "dueBackAtMillis" to dueBackAtMillis,
+                "status" to if (isReturned) LentRecord.STATUS_RETURNED else LentRecord.STATUS_OUTSTANDING,
+                "returnedAtMillis" to if (isReturned) System.currentTimeMillis().coerceIn(1L, 4102444800000L) else null,
+                "note" to cleanNote,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateLentRecord(
+        lentId: String,
+        borrowerName: String,
+        borrowerPhone: String,
+        amountCents: Long,
+        returnedAmountCents: Long,
+        lentAtMillis: Long,
+        dueBackAtMillis: Long,
+        returnedAtMillisIfReturned: Long,
+        note: String
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords/$lentId"
+        return try {
+            val uid = requireUserId()
+            require(lentId.isNotBlank()) { "Lent record ID required" }
+            val cleanName = borrowerName.trim().take(80)
+            val cleanPhone = borrowerPhone.trim().take(30)
+            val cleanNote = note.trim().take(200)
+            require(cleanName.isNotEmpty()) { "Person name is required" }
+            require(amountCents in 1L..100_000_000L) { "Lent amount must be greater than ৳0" }
+            val safeReturned = returnedAmountCents.coerceIn(0L, amountCents)
+            require(lentAtMillis in 1L..4102444800000L) { "Invalid given date" }
+            require(dueBackAtMillis in lentAtMillis..4102444800000L) { "Return date must be on or after given date" }
+
+            val isReturned = safeReturned >= amountCents
+            val safeReturnedAt = returnedAtMillisIfReturned.coerceIn(1L, 4102444800000L)
+            val docRef = db.collection("users").document(uid).collection("lentRecords").document(lentId)
+            docPath = docRef.path
+            val updates = mapOf<String, Any>(
+                "borrowerName" to cleanName,
+                "borrowerPhone" to cleanPhone,
+                "amountCents" to amountCents,
+                "returnedAmountCents" to safeReturned,
+                "lentAtMillis" to lentAtMillis,
+                "dueBackAtMillis" to dueBackAtMillis,
+                "status" to if (isReturned) LentRecord.STATUS_RETURNED else LentRecord.STATUS_OUTSTANDING,
+                "returnedAtMillis" to if (isReturned) safeReturnedAt else FieldValue.delete(),
+                "note" to cleanNote,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordLentRepayment(
+        record: LentRecord,
+        additionalRepaidCents: Long,
+        occurredAtMillis: Long
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords/${record.id}"
+        return try {
+            val uid = requireUserId()
+            require(record.id.isNotBlank()) { "Lent record ID required" }
+            require(additionalRepaidCents > 0L) { "Repayment amount must be greater than ৳0" }
+            val nextRepaid = (record.returnedAmountCents + additionalRepaidCents).coerceIn(0L, record.amountCents)
+            val isReturned = nextRepaid >= record.amountCents
+            val safeReturnedAt = occurredAtMillis.coerceIn(1L, 4102444800000L)
+
+            val docRef = db.collection("users").document(uid).collection("lentRecords").document(record.id)
+            docPath = docRef.path
+            val updates = mutableMapOf<String, Any>(
+                "returnedAmountCents" to nextRepaid,
+                "status" to if (isReturned) LentRecord.STATUS_RETURNED else LentRecord.STATUS_OUTSTANDING,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (isReturned) {
+                updates["returnedAtMillis"] = safeReturnedAt
+            } else {
+                updates["returnedAtMillis"] = FieldValue.delete()
+            }
+            docRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLentRecord(lentId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords/$lentId"
+        return try {
+            val uid = requireUserId()
+            require(lentId.isNotBlank()) { "Lent record ID required" }
+            val docRef = db.collection("users").document(uid).collection("lentRecords").document(lentId)
             docPath = docRef.path
             docRef.delete().await()
             Result.success(Unit)

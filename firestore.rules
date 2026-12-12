@@ -141,6 +141,43 @@ service cloud.firestore {
              data.updatedAt <= request.time;
     }
 
+    function isValidLentRecord(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.borrowerName is string &&
+             data.borrowerName.size() >= 1 &&
+             data.borrowerName.size() <= 80 &&
+             data.borrowerPhone is string &&
+             data.borrowerPhone.size() <= 30 &&
+             data.amountCents is int &&
+             data.amountCents >= 1 &&
+             data.amountCents <= 100000000 &&
+             data.returnedAmountCents is int &&
+             data.returnedAmountCents >= 0 &&
+             data.returnedAmountCents <= data.amountCents &&
+             data.lentAtMillis is int &&
+             data.lentAtMillis > 0 &&
+             data.lentAtMillis <= 4102444800000 &&
+             data.dueBackAtMillis is int &&
+             data.dueBackAtMillis >= data.lentAtMillis &&
+             data.dueBackAtMillis <= 4102444800000 &&
+             data.status in ['outstanding', 'returned'] &&
+             (
+               (data.status == 'outstanding' && !('returnedAtMillis' in data)) ||
+               (data.status == 'returned' &&
+                'returnedAtMillis' in data &&
+                data.returnedAtMillis is int &&
+                data.returnedAtMillis > 0 &&
+                data.returnedAtMillis <= 4102444800000)
+             ) &&
+             data.note is string &&
+             data.note.size() <= 200 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
     match /users/{userId} {
       allow read, write: if false;
 
@@ -245,6 +282,26 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountCents', 'occurredAtMillis', 'note', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(transactionId);
+      }
+
+      match /lentRecords/{lentId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(lentId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(lentId) &&
+                         incoming().keys().hasAll(['userId', 'borrowerName', 'borrowerPhone', 'amountCents', 'returnedAmountCents', 'lentAtMillis', 'dueBackAtMillis', 'status', 'note', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'borrowerName', 'borrowerPhone', 'amountCents', 'returnedAmountCents', 'lentAtMillis', 'dueBackAtMillis', 'returnedAtMillis', 'status', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidLentRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(lentId) &&
+                         isValidLentRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['borrowerName', 'borrowerPhone', 'amountCents', 'returnedAmountCents', 'lentAtMillis', 'dueBackAtMillis', 'returnedAtMillis', 'status', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(lentId);
       }
     }
   }

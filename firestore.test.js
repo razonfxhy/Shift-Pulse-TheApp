@@ -412,3 +412,92 @@ test("VaultTransactions: owner deposit/disbursement/edit/delete succeed; cross-u
     aliceDb.collection(`users/${ALICE_UID}/vaultTransactions`).doc("v2").delete()
   );
 });
+
+test("LentRecords: owner create, partial repayment, mark returned, cross-user isolation, and bounds succeed", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 5000);
+  const lentAt = Date.now() - 86400000;
+  const dueBackAt = Date.now() + 5 * 86400000;
+
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/lentRecords`).get());
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_1").set({
+      userId: ALICE_UID,
+      borrowerName: "Rahim Bhai",
+      borrowerPhone: "01700000000",
+      amountCents: 200000,
+      returnedAmountCents: 0,
+      lentAtMillis: lentAt,
+      dueBackAtMillis: dueBackAt,
+      status: "outstanding",
+      note: "Bike repair help",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Partial repayment keeps status outstanding without returnedAtMillis
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_1").update({
+      returnedAmountCents: 50000,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Mark fully returned with returnedAtMillis
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_1").update({
+      returnedAmountCents: 200000,
+      status: "returned",
+      returnedAtMillis: Date.now() - 500,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Cross-user access denied
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/lentRecords`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_1").delete());
+
+  // Reject dueBackAtMillis earlier than lentAtMillis
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_bad_date").set({
+      userId: ALICE_UID,
+      borrowerName: "Karim",
+      borrowerPhone: "",
+      amountCents: 50000,
+      returnedAmountCents: 0,
+      lentAtMillis: lentAt,
+      dueBackAtMillis: lentAt - 1000,
+      status: "outstanding",
+      note: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject returnedAmountCents exceeding amountCents
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_bad_repay").set({
+      userId: ALICE_UID,
+      borrowerName: "Karim",
+      borrowerPhone: "",
+      amountCents: 50000,
+      returnedAmountCents: 60000,
+      lentAtMillis: lentAt,
+      dueBackAtMillis: dueBackAt,
+      status: "returned",
+      returnedAtMillis: Date.now() - 1000,
+      note: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/lentRecords`).doc("lent_1").delete()
+  );
+});
+

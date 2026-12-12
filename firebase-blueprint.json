@@ -236,6 +236,38 @@
         }
       },
       "required": ["userId", "type", "amountCents", "occurredAtMillis", "note", "createdAt", "updatedAt"]
+    },
+    "LentRecord": {
+      "title": "LentRecord",
+      "description": "Personal loan or money lent by the rider to someone with expected return date and repayment tracking.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated owner UID" },
+        "borrowerName": { "type": "string", "description": "Person who borrowed the money" },
+        "borrowerPhone": { "type": "string", "description": "Optional phone number or contact" },
+        "amountCents": { "type": "integer", "description": "Total amount lent in paisa (1/100 BDT)" },
+        "returnedAmountCents": { "type": "integer", "description": "Amount repaid so far in paisa (1/100 BDT)" },
+        "lentAtMillis": { "type": "integer", "description": "Date and time when money was given" },
+        "dueBackAtMillis": { "type": "integer", "description": "Expected date and time to get the money back" },
+        "returnedAtMillis": { "type": "integer", "description": "Actual date and time when fully returned" },
+        "status": { "type": "string", "enum": ["outstanding", "returned"] },
+        "note": { "type": "string", "description": "Optional reason or note" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "borrowerName",
+        "borrowerPhone",
+        "amountCents",
+        "returnedAmountCents",
+        "lentAtMillis",
+        "dueBackAtMillis",
+        "status",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -258,6 +290,10 @@
     "/users/{userId}/vaultTransactions/{transactionId}": {
       "schema": { "$ref": "#/entities/VaultTransaction" },
       "description": "User-owned daily stored earnings and disbursements"
+    },
+    "/users/{userId}/lentRecords/{lentId}": {
+      "schema": { "$ref": "#/entities/LentRecord" },
+      "description": "User-owned money lent entries and due return dates"
     }
   }
 }

@@ -11,6 +11,9 @@ import com.example.model.DateTimeFilter
 import com.example.model.DeliveryOrder
 import com.example.model.FoodiDailyQuestSpec
 import com.example.model.Formatters
+import com.example.model.IncomeVsStoredComparison
+import com.example.model.LentRecord
+import com.example.model.LentSummary
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
 import com.example.model.ShiftRecord
@@ -52,6 +55,8 @@ data class ShiftPulseDashboardData(
     val filteredMetrics: DashboardMetrics,
     val topPerformance: TopPerformanceSummary,
     val vaultSummary: VaultSummary,
+    val lentSummary: LentSummary,
+    val incomeVsStored: IncomeVsStoredComparison,
     val todayEarnedCents: Long
 )
 
@@ -133,8 +138,9 @@ class ShiftPulseViewModel(
     val uiState: StateFlow<UiState<ShiftPulseDashboardData>> = combine(
         coreWorkFlow,
         repository.observeVaultTransactions(currentUserId),
+        repository.observeLentRecords(currentUserId),
         _dateTimeFilter
-    ) { core, vaultTransactions, filter ->
+    ) { core, vaultTransactions, lentRecords, filter ->
         val now = System.currentTimeMillis()
         val filteredMetrics = MetricsCalculator.computeFilteredMetrics(
             shifts = core.shifts,
@@ -185,6 +191,20 @@ class ShiftPulseViewModel(
             nowMillis = now
         )
 
+        val lentSummary = MetricsCalculator.computeLentSummary(
+            records = lentRecords,
+            nowMillis = now
+        )
+
+        val incomeVsStored = MetricsCalculator.computeIncomeVsStored(
+            orders = core.orders,
+            quests = core.quests,
+            vaultSummary = vaultSummary,
+            lentSummary = lentSummary,
+            filter = filter,
+            nowMillis = now
+        )
+
         val topPerformance = MetricsCalculator.computeTopPerformance(
             shifts = core.shifts,
             orders = core.orders,
@@ -211,6 +231,8 @@ class ShiftPulseViewModel(
                 filteredMetrics = filteredMetrics,
                 topPerformance = topPerformance,
                 vaultSummary = vaultSummary,
+                lentSummary = lentSummary,
+                incomeVsStored = incomeVsStored,
                 todayEarnedCents = core.todayEarnedCents
             )
         ) as UiState<ShiftPulseDashboardData>
@@ -525,6 +547,81 @@ class ShiftPulseViewModel(
     fun deleteVaultTransaction(transactionId: String) {
         runMutation(successMsg = "Reserve entry deleted") {
             repository.deleteVaultTransaction(transactionId)
+        }
+    }
+
+    fun addLentRecord(
+        borrowerName: String,
+        borrowerPhone: String,
+        amountCents: Long,
+        returnedAmountCents: Long,
+        lentAtMillis: Long,
+        dueBackAtMillis: Long,
+        note: String
+    ) {
+        runMutation(successMsg = "Recorded ${Formatters.formatTk(amountCents)} lent to ${borrowerName.trim()}") {
+            repository.addLentRecord(
+                borrowerName = borrowerName,
+                borrowerPhone = borrowerPhone,
+                amountCents = amountCents,
+                returnedAmountCents = returnedAmountCents,
+                lentAtMillis = lentAtMillis,
+                dueBackAtMillis = dueBackAtMillis,
+                note = note
+            )
+        }
+    }
+
+    fun updateLentRecord(
+        lentId: String,
+        borrowerName: String,
+        borrowerPhone: String,
+        amountCents: Long,
+        returnedAmountCents: Long,
+        lentAtMillis: Long,
+        dueBackAtMillis: Long,
+        returnedAtMillisIfReturned: Long,
+        note: String
+    ) {
+        runMutation(successMsg = "Lent record updated") {
+            repository.updateLentRecord(
+                lentId = lentId,
+                borrowerName = borrowerName,
+                borrowerPhone = borrowerPhone,
+                amountCents = amountCents,
+                returnedAmountCents = returnedAmountCents,
+                lentAtMillis = lentAtMillis,
+                dueBackAtMillis = dueBackAtMillis,
+                returnedAtMillisIfReturned = returnedAtMillisIfReturned,
+                note = note
+            )
+        }
+    }
+
+    fun recordLentRepayment(
+        record: LentRecord,
+        additionalRepaidCents: Long,
+        occurredAtMillis: Long
+    ) {
+        val willComplete = (record.returnedAmountCents + additionalRepaidCents) >= record.amountCents
+        val msg = if (willComplete) {
+            "Marked ${record.borrowerName}'s loan returned!"
+        } else {
+            "Recorded ${Formatters.formatTk(additionalRepaidCents)} repaid by ${record.borrowerName}"
+        }
+        runMutation(successMsg = msg) {
+            repository.recordLentRepayment(record, additionalRepaidCents, occurredAtMillis)
+        }
+    }
+
+    fun markLentReturned(record: LentRecord) {
+        val remaining = (record.amountCents - record.returnedAmountCents).coerceAtLeast(1L)
+        recordLentRepayment(record, remaining, System.currentTimeMillis())
+    }
+
+    fun deleteLentRecord(lentId: String) {
+        runMutation(successMsg = "Lent record removed") {
+            repository.deleteLentRecord(lentId)
         }
     }
 

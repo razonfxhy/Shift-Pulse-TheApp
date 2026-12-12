@@ -129,6 +129,69 @@ data class VaultSummary(
 )
 
 @Immutable
+@Keep
+@IgnoreExtraProperties
+data class LentRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val borrowerName: String = "",
+    val borrowerPhone: String = "",
+    val amountCents: Long = 0L,
+    val returnedAmountCents: Long = 0L,
+    val lentAtMillis: Long = 0L,
+    val dueBackAtMillis: Long = 0L,
+    val returnedAtMillis: Long? = null,
+    val status: String = STATUS_OUTSTANDING,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val outstandingCents: Long
+        get() = if (isReturnedEntry()) 0L else (amountCents - returnedAmountCents).coerceAtLeast(0L)
+
+    fun isReturnedEntry(): Boolean = status == STATUS_RETURNED || (amountCents > 0L && returnedAmountCents >= amountCents)
+
+    fun isOverdue(nowMillis: Long): Boolean = !isReturnedEntry() && dueBackAtMillis in 1L until nowMillis
+
+    companion object {
+        const val STATUS_OUTSTANDING = "outstanding"
+        const val STATUS_RETURNED = "returned"
+    }
+}
+
+@Immutable
+data class LentSummary(
+    val totalOutstandingCents: Long = 0L,
+    val totalLentCents: Long = 0L,
+    val totalReturnedCents: Long = 0L,
+    val activeLoansCount: Int = 0,
+    val overdueLoansCount: Int = 0,
+    val returnedLoansCount: Int = 0,
+    val records: List<LentRecord> = emptyList(),
+    val borrowerSuggestions: List<String> = emptyList()
+)
+
+@Immutable
+data class IncomeVsStoredComparison(
+    val todayIncomeCents: Long = 0L,
+    val todayStoredCents: Long = 0L,
+    val todayDifferenceCents: Long = 0L,
+    val filterLabel: String = "",
+    val filteredIncomeCents: Long = 0L,
+    val filteredStoredCents: Long = 0L,
+    val filteredDisbursedCents: Long = 0L,
+    val filteredDifferenceCents: Long = 0L,
+    val lifetimeIncomeCents: Long = 0L,
+    val lifetimeStoredCents: Long = 0L,
+    val lifetimeDisbursedCents: Long = 0L,
+    val currentCashHeldCents: Long = 0L,
+    val pendingLentCents: Long = 0L,
+    val lifetimeIncomeVsStoredDiffCents: Long = 0L,
+    val lifetimeIncomeVsCashDiffCents: Long = 0L,
+    val effectiveCashWithLentCents: Long = 0L
+)
+
+@Immutable
 data class DailyQuestTier(
     val targetDrops: Int = 1,
     val bonusCents: Long = 0L
@@ -915,6 +978,135 @@ object MetricsCalculator {
             depositCount = depositCount,
             disbursementCount = disbursementCount,
             transactions = sorted
+        )
+    }
+
+    fun computeLentSummary(
+        records: List<LentRecord>,
+        nowMillis: Long
+    ): LentSummary {
+        val sorted = records.sortedWith(
+            compareBy<LentRecord> { it.isReturnedEntry() }
+                .thenBy { if (it.isReturnedEntry()) -(it.returnedAtMillis ?: it.lentAtMillis) else it.dueBackAtMillis }
+                .thenByDescending { it.lentAtMillis }
+        )
+
+        var totalOutstanding = 0L
+        var totalLent = 0L
+        var totalReturned = 0L
+        var activeCount = 0
+        var overdueCount = 0
+        var returnedCount = 0
+        val borrowerStats = HashMap<String, Pair<Int, Long>>()
+
+        sorted.forEach { rec ->
+            val amt = rec.amountCents.coerceAtLeast(0L)
+            val repaid = rec.returnedAmountCents.coerceIn(0L, amt)
+            totalLent += amt
+            totalReturned += repaid
+            if (rec.isReturnedEntry()) {
+                returnedCount += 1
+            } else {
+                activeCount += 1
+                totalOutstanding += (amt - repaid).coerceAtLeast(0L)
+                if (rec.isOverdue(nowMillis)) {
+                    overdueCount += 1
+                }
+            }
+            val cleanName = rec.borrowerName.trim()
+            if (cleanName.isNotEmpty()) {
+                val prev = borrowerStats[cleanName]
+                borrowerStats[cleanName] = if (prev == null) {
+                    1 to rec.lentAtMillis
+                } else {
+                    (prev.first + 1) to maxOf(prev.second, rec.lentAtMillis)
+                }
+            }
+        }
+
+        val suggestions = borrowerStats.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, Pair<Int, Long>>> { it.value.first }
+                    .thenByDescending { it.value.second }
+            )
+            .map { it.key }
+
+        return LentSummary(
+            totalOutstandingCents = totalOutstanding,
+            totalLentCents = totalLent,
+            totalReturnedCents = totalReturned,
+            activeLoansCount = activeCount,
+            overdueLoansCount = overdueCount,
+            returnedLoansCount = returnedCount,
+            records = sorted,
+            borrowerSuggestions = suggestions
+        )
+    }
+
+    fun computeIncomeVsStored(
+        orders: List<DeliveryOrder>,
+        quests: List<QuestBonus>,
+        vaultSummary: VaultSummary,
+        lentSummary: LentSummary,
+        filter: DateTimeFilter,
+        nowMillis: Long
+    ): IncomeVsStoredComparison {
+        val todayIncome = computeTodayEarningsCents(orders, quests, nowMillis)
+        val todayStored = vaultSummary.todayStoredCents
+
+        val (startBound, endBound) = resolveFilterBounds(filter, nowMillis)
+        val filteredOrderCents = orders.sumOf { order ->
+            if (startBound == null || endBound == null || order.completedAtMillis in startBound..endBound) {
+                order.totalCents
+            } else {
+                0L
+            }
+        }
+        val filteredQuestCents = quests.sumOf { quest ->
+            if (quest.status == QuestBonus.STATUS_CLAIMED &&
+                quest.earnedAtMillis != null &&
+                quest.bonusAmountCents > 0L &&
+                (startBound == null || endBound == null || quest.earnedAtMillis in startBound..endBound)
+            ) {
+                quest.bonusAmountCents
+            } else {
+                0L
+            }
+        }
+        val filteredIncome = filteredOrderCents + filteredQuestCents
+
+        val lifetimeOrderCents = orders.sumOf { it.totalCents }
+        val lifetimeQuestCents = quests.sumOf { quest ->
+            if (quest.status == QuestBonus.STATUS_CLAIMED &&
+                quest.earnedAtMillis != null &&
+                quest.bonusAmountCents > 0L
+            ) {
+                quest.bonusAmountCents
+            } else {
+                0L
+            }
+        }
+        val lifetimeIncome = lifetimeOrderCents + lifetimeQuestCents
+        val currentCash = vaultSummary.currentBalanceCents
+        val pendingLent = lentSummary.totalOutstandingCents
+
+        return IncomeVsStoredComparison(
+            todayIncomeCents = todayIncome,
+            todayStoredCents = todayStored,
+            todayDifferenceCents = todayIncome - todayStored,
+            filterLabel = formatFilterSummary(filter),
+            filteredIncomeCents = filteredIncome,
+            filteredStoredCents = vaultSummary.storedInFilterCents,
+            filteredDisbursedCents = vaultSummary.disbursedInFilterCents,
+            filteredDifferenceCents = filteredIncome - vaultSummary.storedInFilterCents,
+            lifetimeIncomeCents = lifetimeIncome,
+            lifetimeStoredCents = vaultSummary.totalStoredCents,
+            lifetimeDisbursedCents = vaultSummary.totalDisbursedCents,
+            currentCashHeldCents = currentCash,
+            pendingLentCents = pendingLent,
+            lifetimeIncomeVsStoredDiffCents = lifetimeIncome - vaultSummary.totalStoredCents,
+            lifetimeIncomeVsCashDiffCents = lifetimeIncome - currentCash,
+            effectiveCashWithLentCents = currentCash + pendingLent
         )
     }
 
