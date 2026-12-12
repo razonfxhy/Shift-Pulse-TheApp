@@ -530,4 +530,54 @@ class ShiftPulseMetricsTest {
         assertEquals(70_000L, comparison.pendingLentCents)
         assertEquals(190_000L, comparison.effectiveCashWithLentCents) // 120k + 70k
     }
+
+    @Test
+    fun `findLastEndedShiftSummary picks most recently ended completed shift and ignores active shifts`() {
+        val olderCompleted = com.example.model.ShiftSummary(
+            shift = ShiftRecord(
+                id = "s_old",
+                platform = "Foodi",
+                startedAtMillis = 1_000L,
+                endedAtMillis = 5_000L,
+                status = ShiftRecord.STATUS_COMPLETED
+            ),
+            orders = emptyList(),
+            totalBasePayCents = 5000L,
+            totalTipCents = 0L
+        )
+        val latestCompleted = com.example.model.ShiftSummary(
+            shift = ShiftRecord(
+                id = "s_latest",
+                platform = "Foodi",
+                startedAtMillis = 2_000L,
+                endedAtMillis = 9_000L,
+                status = ShiftRecord.STATUS_COMPLETED
+            ),
+            orders = emptyList(),
+            totalBasePayCents = 8000L,
+            totalTipCents = 1000L
+        )
+        val activeShift = com.example.model.ShiftSummary(
+            shift = ShiftRecord(
+                id = "s_active",
+                platform = "Foodi",
+                startedAtMillis = 12_000L,
+                endedAtMillis = null,
+                status = ShiftRecord.STATUS_ACTIVE
+            ),
+            orders = emptyList(),
+            totalBasePayCents = 0L,
+            totalTipCents = 0L
+        )
+
+        assertNull(MetricsCalculator.findLastEndedShiftSummary(emptyList()))
+        assertNull(MetricsCalculator.findLastEndedShiftSummary(listOf(activeShift)))
+
+        val found = MetricsCalculator.findLastEndedShiftSummary(
+            listOf(olderCompleted, activeShift, latestCompleted)
+        )
+        assertNotNull(found)
+        assertEquals("s_latest", found?.shift?.id)
+    }
 }
+

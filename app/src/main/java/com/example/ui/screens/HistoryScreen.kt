@@ -32,7 +32,10 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +90,7 @@ fun HistoryScreen(
     onOpenExportPdf: () -> Unit,
     onLogPastShiftClick: () -> Unit,
     onEditShiftClick: (ShiftRecord) -> Unit,
+    onRecallShiftClick: (ShiftSummary) -> Unit,
     onAddOrderToShiftClick: (String) -> Unit,
     onEditOrderClick: (DeliveryOrder) -> Unit,
     onDeleteOrderClick: (DeliveryOrder) -> Unit,
@@ -453,6 +457,7 @@ fun HistoryScreen(
                                 expandedShiftIds[summary.shift.id] = !isExpanded
                             },
                             onAddOrder = { onAddOrderToShiftClick(summary.shift.id) },
+                            onRecallLive = { onRecallShiftClick(summary) },
                             onEditShift = { onEditShiftClick(summary.shift) },
                             onDeleteShift = { onDeleteShiftClick(summary) }
                         )
@@ -579,6 +584,7 @@ private fun ShiftHistoryHeaderCard(
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onAddOrder: () -> Unit,
+    onRecallLive: () -> Unit,
     onEditShift: () -> Unit,
     onDeleteShift: () -> Unit
 ) {
@@ -596,7 +602,7 @@ private fun ShiftHistoryHeaderCard(
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -656,43 +662,70 @@ private fun ShiftHistoryHeaderCard(
             }
 
             Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (summary.orders.isNotEmpty()) {
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (isExpanded) "Collapse orders" else "Expand orders",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = "${summary.orders.size} drops • Fare ${Formatters.formatTk(summary.totalBasePayCents)} • Tip ${Formatters.formatTk(summary.totalTipCents)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (summary.orders.isNotEmpty()) {
-                        Icon(
-                            imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = if (isExpanded) "Collapse orders" else "Expand orders",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Text(
-                        text = "${summary.orders.size} drops • Fare ${Formatters.formatTk(summary.totalBasePayCents)} • Tip ${Formatters.formatTk(summary.totalTipCents)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = onAddOrder,
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, semanticColors.subtleBorder),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                         modifier = Modifier
-                            .height(32.dp)
+                            .height(34.dp)
                             .testTag("add_order_shift_${summary.shift.id}")
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(3.dp))
                         Text("Order", style = MaterialTheme.typography.labelSmall)
                     }
+
+                    if (!isLive) {
+                        Button(
+                            onClick = onRecallLive,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = semanticColors.peachSoft,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .height(34.dp)
+                                .testTag("recall_shift_${summary.shift.id}")
+                        ) {
+                            Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Recall Live", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onEditShift,
                         modifier = Modifier

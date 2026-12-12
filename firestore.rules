@@ -197,13 +197,9 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           // Action: End or edit an active shift
-                           (existing().status == 'active' &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'updatedAt'])) ||
-                           // Action: Edit completed shift fields without reopening to active
-                           (existing().status == 'completed' &&
-                            incoming().status == 'completed' &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'notes', 'updatedAt']))
+                           // Action: Edit, complete, or recall/reopen a shift live (isValidShift enforces endedAtMillis absence when active)
+                           (existing().status in ['active', 'completed'] &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'updatedAt']))
                          );
 
         allow delete: if isOwner(userId) && isValidId(shiftId);

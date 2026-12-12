@@ -722,6 +722,12 @@ object MetricsCalculator {
         }.sortedByDescending { it.startedAtMillis }
     }
 
+    fun findLastEndedShiftSummary(shiftSummaries: List<ShiftSummary>): ShiftSummary? {
+        return shiftSummaries
+            .filter { it.shift.status == ShiftRecord.STATUS_COMPLETED }
+            .maxByOrNull { it.shift.endedAtMillis ?: it.shift.startedAtMillis }
+    }
+
     fun computeDashboardMetrics(
         shifts: List<ShiftRecord>,
         orders: List<DeliveryOrder>,

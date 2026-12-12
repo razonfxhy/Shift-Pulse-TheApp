@@ -383,6 +383,53 @@ class ShiftPulseRepository(
         }
     }
 
+    suspend fun recallShiftLive(
+        shiftId: String,
+        activeShiftToEndFirst: ShiftRecord? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
+        return try {
+            val uid = requireUserId()
+            require(shiftId.isNotBlank()) { "Shift ID required" }
+            val safeNow = nowMillis.coerceIn(1L, 4102444800000L)
+            val shiftsCol = db.collection("users").document(uid).collection("shifts")
+            val targetRef = shiftsCol.document(shiftId)
+            docPath = targetRef.path
+
+            val batch = db.batch()
+            if (activeShiftToEndFirst != null &&
+                activeShiftToEndFirst.id.isNotBlank() &&
+                activeShiftToEndFirst.id != shiftId
+            ) {
+                val activeRef = shiftsCol.document(activeShiftToEndFirst.id)
+                batch.update(
+                    activeRef,
+                    mapOf(
+                        "status" to ShiftRecord.STATUS_COMPLETED,
+                        "endedAtMillis" to safeNow.coerceAtLeast(activeShiftToEndFirst.startedAtMillis),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.update(
+                targetRef,
+                mapOf(
+                    "status" to ShiftRecord.STATUS_ACTIVE,
+                    "endedAtMillis" to FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteShiftWithOrders(shiftId: String, orderIds: List<String>): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {

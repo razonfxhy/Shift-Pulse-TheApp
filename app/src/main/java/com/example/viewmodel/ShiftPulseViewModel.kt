@@ -57,7 +57,8 @@ data class ShiftPulseDashboardData(
     val vaultSummary: VaultSummary,
     val lentSummary: LentSummary,
     val incomeVsStored: IncomeVsStoredComparison,
-    val todayEarnedCents: Long
+    val todayEarnedCents: Long,
+    val lastEndedShiftSummary: ShiftSummary?
 )
 
 private data class CoreWorkData(
@@ -67,6 +68,7 @@ private data class CoreWorkData(
     val dailyQuestTiers: List<DailyQuestTier>,
     val dailyQuestsByDayKey: Map<String, QuestBonus>,
     val activeShift: ShiftRecord?,
+    val lastEndedShiftSummary: ShiftSummary?,
     val shiftSummaries: List<ShiftSummary>,
     val merchantSuggestions: List<String>,
     val sevenDayMetrics: DashboardMetrics,
@@ -105,6 +107,7 @@ class ShiftPulseViewModel(
             )
         }
         val activeShift = shifts.firstOrNull { it.status == ShiftRecord.STATUS_ACTIVE }
+        val lastEndedShiftSummary = MetricsCalculator.findLastEndedShiftSummary(shiftSummaries)
         val sevenDayMetrics = MetricsCalculator.computeDashboardMetrics(
             shifts = shifts,
             orders = orders,
@@ -128,6 +131,7 @@ class ShiftPulseViewModel(
             dailyQuestTiers = dailyQuestTiers,
             dailyQuestsByDayKey = dailyQuestsByDayKey,
             activeShift = activeShift,
+            lastEndedShiftSummary = lastEndedShiftSummary,
             shiftSummaries = shiftSummaries,
             merchantSuggestions = merchantSuggestions,
             sevenDayMetrics = sevenDayMetrics,
@@ -233,7 +237,8 @@ class ShiftPulseViewModel(
                 vaultSummary = vaultSummary,
                 lentSummary = lentSummary,
                 incomeVsStored = incomeVsStored,
-                todayEarnedCents = core.todayEarnedCents
+                todayEarnedCents = core.todayEarnedCents,
+                lastEndedShiftSummary = core.lastEndedShiftSummary
             )
         ) as UiState<ShiftPulseDashboardData>
     }
@@ -309,6 +314,20 @@ class ShiftPulseViewModel(
     fun endShift(shift: ShiftRecord, endedAtMillis: Long, notes: String) {
         runMutation(successMsg = "Shift completed & synced") {
             repository.endShift(shift.id, shift.startedAtMillis, endedAtMillis, notes)
+        }
+    }
+
+    fun recallShiftLive(shift: ShiftRecord, activeShiftToEnd: ShiftRecord? = null) {
+        val msg = if (activeShiftToEnd != null && activeShiftToEnd.id != shift.id) {
+            "Switched live shift to ${shift.platform} (${Formatters.formatTime(shift.startedAtMillis)})"
+        } else {
+            "Recalled ${shift.platform} shift live"
+        }
+        runMutation(successMsg = msg) {
+            repository.recallShiftLive(
+                shiftId = shift.id,
+                activeShiftToEndFirst = activeShiftToEnd
+            )
         }
     }
 

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -72,6 +73,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
@@ -116,6 +118,7 @@ import com.example.export.PdfReportData
 import com.example.export.PdfReportExporter
 import com.example.model.DeliveryOrder
 import com.example.model.FoodiDailyQuestSpec
+import com.example.model.Formatters
 import com.example.model.LentRecord
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
@@ -327,6 +330,7 @@ private fun AuthenticatedShiftPulseShell(
     var showAddOrEditLentDialog by remember { mutableStateOf(false) }
     var editingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
     var repayingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
+    var pendingRecallTarget by remember { mutableStateOf<ShiftSummary?>(null) }
 
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
@@ -892,6 +896,10 @@ private fun AuthenticatedShiftPulseShell(
                                         onEndShiftClick = { summary, now ->
                                             endShiftTarget = summary to now
                                         },
+                                        onRecallLastEndedShift = { summary ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.recallShiftLive(summary.shift, activeShiftToEnd = null)
+                                        },
                                         onAddOrderClick = { defaultId ->
                                             if (data.shifts.isEmpty()) {
                                                 showStartShiftDialog = true
@@ -1025,6 +1033,16 @@ private fun AuthenticatedShiftPulseShell(
                                         onEditShiftClick = { shift ->
                                             editingShift = shift
                                             showLogOrEditShiftDialog = true
+                                        },
+                                        onRecallShiftClick = { summary ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val currentActive = data.activeShift
+                                            if (currentActive != null && currentActive.id != summary.shift.id) {
+                                                pendingRecallTarget = summary
+                                            } else {
+                                                viewModel.recallShiftLive(summary.shift, activeShiftToEnd = null)
+                                                navigateToPage(0)
+                                            }
                                         },
                                         onAddOrderToShiftClick = { shiftId ->
                                             addOrderShiftId = shiftId
@@ -1354,6 +1372,43 @@ private fun AuthenticatedShiftPulseShell(
                                 onConfirm = { additionalCents, occurredAtMs ->
                                     repayingLentRecord = null
                                     viewModel.recordLentRepayment(target, additionalCents, occurredAtMs)
+                                }
+                            )
+                        }
+
+                        pendingRecallTarget?.let { target ->
+                            val currentActive = data.activeShift
+                            AlertDialog(
+                                onDismissRequest = { pendingRecallTarget = null },
+                                title = { Text("Recall Shift Live?") },
+                                text = {
+                                    Text(
+                                        if (currentActive != null) {
+                                            "You currently have a live ${currentActive.platform} shift running (started ${Formatters.formatDateTime(currentActive.startedAtMillis)}). End it now and resume the ${target.shift.platform} shift (${Formatters.formatDateShort(target.shift.startedAtMillis)} • ${Formatters.formatShiftWindow(target.shift)}) live?"
+                                        } else {
+                                            "Reopen ${target.shift.platform} shift (${Formatters.formatDateShort(target.shift.startedAtMillis)}) back into a live shift?"
+                                        }
+                                    )
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            pendingRecallTarget = null
+                                            viewModel.recallShiftLive(
+                                                shift = target.shift,
+                                                activeShiftToEnd = currentActive
+                                            )
+                                            navigateToPage(0)
+                                        },
+                                        modifier = Modifier.testTag("confirm_switch_recall_shift_button")
+                                    ) {
+                                        Text(if (currentActive != null) "End Current & Recall" else "Recall Live")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingRecallTarget = null }) {
+                                        Text("Cancel")
+                                    }
                                 }
                             )
                         }

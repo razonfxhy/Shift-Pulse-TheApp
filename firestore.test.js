@@ -132,6 +132,24 @@ test("Authenticated owner: valid Shift, Order, and Quest create & full edit life
       updatedAt: new Date(Date.now() - 500),
     })
   );
+  // Recall completed shift back to active (removing endedAtMillis)
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/shifts`).doc("shift_1").update({
+      status: "active",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts`).doc("shift_1").set({
+      userId: ALICE_UID,
+      platform: "Foodpanda",
+      startedAtMillis: startMs - 600000,
+      status: "active",
+      notes: "Recalled live",
+      createdAt: created,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
 
   // 5. Create quest, claim it, and edit claimed quest fields
   await assertSucceeds(

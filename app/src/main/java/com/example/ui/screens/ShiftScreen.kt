@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -80,6 +81,7 @@ fun ShiftScreen(
     onLogPastShiftClick: () -> Unit,
     onEditShiftClick: (ShiftRecord) -> Unit,
     onEndShiftClick: (ShiftSummary, Long) -> Unit,
+    onRecallLastEndedShift: (ShiftSummary) -> Unit,
     onAddOrderClick: (defaultShiftId: String?) -> Unit,
     onEditOrderClick: (DeliveryOrder) -> Unit,
     onDeleteOrderClick: (DeliveryOrder) -> Unit,
@@ -117,12 +119,14 @@ fun ShiftScreen(
                 } else {
                     IdleShiftHeroCard(
                         hasAnyShift = data.shifts.isNotEmpty(),
+                        lastEndedShiftSummary = data.lastEndedShiftSummary,
                         metricsHourlyCents = data.metrics.hourlyAverageCents,
                         metricsTotalCents = data.metrics.totalEarningsCents,
                         todayEarnedCents = data.todayEarnedCents,
                         onStartShift = onStartShiftClick,
                         onLogPastShift = onLogPastShiftClick,
-                        onLogOrder = { onAddOrderClick(data.shifts.firstOrNull()?.id) }
+                        onLogOrder = { onAddOrderClick(data.shifts.firstOrNull()?.id) },
+                        onRecallLastEndedShift = onRecallLastEndedShift
                     )
                 }
             }
@@ -485,12 +489,14 @@ private fun LiveHourlyAvgText(
 @Composable
 private fun IdleShiftHeroCard(
     hasAnyShift: Boolean,
+    lastEndedShiftSummary: ShiftSummary?,
     metricsHourlyCents: Long,
     metricsTotalCents: Long,
     todayEarnedCents: Long,
     onStartShift: () -> Unit,
     onLogPastShift: () -> Unit,
-    onLogOrder: () -> Unit
+    onLogOrder: () -> Unit,
+    onRecallLastEndedShift: (ShiftSummary) -> Unit
 ) {
     val semanticColors = LocalShiftPulseColors.current
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -608,6 +614,60 @@ private fun IdleShiftHeroCard(
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Log Order", maxLines = 1)
+                        }
+                    }
+                }
+
+                if (lastEndedShiftSummary != null) {
+                    Surface(
+                        color = semanticColors.peachSoft,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("last_ended_shift_recall_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Last ended • ${Formatters.formatDateShort(lastEndedShiftSummary.shift.startedAtMillis)} (${Formatters.formatShiftWindow(lastEndedShiftSummary.shift)})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${lastEndedShiftSummary.shift.platform} • ${lastEndedShiftSummary.orders.size} drops • ${Formatters.formatTk(lastEndedShiftSummary.totalEarnedCents)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = { onRecallLastEndedShift(lastEndedShiftSummary) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .testTag("recall_last_shift_button")
+                            ) {
+                                Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Recall Live", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
