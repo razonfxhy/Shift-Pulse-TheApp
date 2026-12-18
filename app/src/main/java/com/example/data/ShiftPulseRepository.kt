@@ -826,7 +826,11 @@ class ShiftPulseRepository(
         type: String,
         amountCents: Long,
         occurredAtMillis: Long,
-        note: String
+        note: String,
+        grossAmountCents: Long = 0L,
+        expenseAmountCents: Long = 0L,
+        expenseSummary: String = "",
+        settledForDayKey: String = ""
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vaultTransactions"
         return try {
@@ -836,11 +840,15 @@ class ShiftPulseRepository(
             }
             require(amountCents in 1L..100_000_000L) { "Amount must be greater than ৳0" }
             require(occurredAtMillis in 1L..4102444800000L) { "Invalid transaction timestamp" }
+            require(grossAmountCents in 0L..100_000_000L) { "Gross amount out of range" }
+            require(expenseAmountCents in 0L..100_000_000L) { "Expense amount out of range" }
             val cleanNote = note.trim().take(200)
+            val cleanExpenseSummary = expenseSummary.trim().take(200)
+            val cleanDayKey = settledForDayKey.trim().take(20)
 
             val docRef = db.collection("users").document(uid).collection("vaultTransactions").document()
             docPath = docRef.path
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "type" to type,
                 "amountCents" to amountCents,
@@ -849,6 +857,12 @@ class ShiftPulseRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (type == VaultTransaction.TYPE_DEPOSIT) {
+                if (grossAmountCents > 0L) payload["grossAmountCents"] = grossAmountCents
+                if (expenseAmountCents > 0L) payload["expenseAmountCents"] = expenseAmountCents
+                if (cleanExpenseSummary.isNotEmpty()) payload["expenseSummary"] = cleanExpenseSummary
+                if (cleanDayKey.isNotEmpty()) payload["settledForDayKey"] = cleanDayKey
+            }
             docRef.set(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -864,7 +878,11 @@ class ShiftPulseRepository(
         type: String,
         amountCents: Long,
         occurredAtMillis: Long,
-        note: String
+        note: String,
+        grossAmountCents: Long = 0L,
+        expenseAmountCents: Long = 0L,
+        expenseSummary: String = "",
+        settledForDayKey: String = ""
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vaultTransactions/$transactionId"
         return try {
@@ -875,20 +893,28 @@ class ShiftPulseRepository(
             }
             require(amountCents in 1L..100_000_000L) { "Amount must be greater than ৳0" }
             require(occurredAtMillis in 1L..4102444800000L) { "Invalid transaction timestamp" }
+            require(grossAmountCents in 0L..100_000_000L) { "Gross amount out of range" }
+            require(expenseAmountCents in 0L..100_000_000L) { "Expense amount out of range" }
             val cleanNote = note.trim().take(200)
+            val cleanExpenseSummary = expenseSummary.trim().take(200)
+            val cleanDayKey = settledForDayKey.trim().take(20)
 
             val docRef = db.collection("users").document(uid)
                 .collection("vaultTransactions").document(transactionId)
             docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "type" to type,
-                    "amountCents" to amountCents,
-                    "occurredAtMillis" to occurredAtMillis,
-                    "note" to cleanNote,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val isDeposit = type == VaultTransaction.TYPE_DEPOSIT
+            val updates = mutableMapOf<String, Any>(
+                "type" to type,
+                "amountCents" to amountCents,
+                "occurredAtMillis" to occurredAtMillis,
+                "note" to cleanNote,
+                "grossAmountCents" to if (isDeposit && grossAmountCents > 0L) grossAmountCents else FieldValue.delete(),
+                "expenseAmountCents" to if (isDeposit && expenseAmountCents > 0L) expenseAmountCents else FieldValue.delete(),
+                "expenseSummary" to if (isDeposit && cleanExpenseSummary.isNotEmpty()) cleanExpenseSummary else FieldValue.delete(),
+                "settledForDayKey" to if (isDeposit && cleanDayKey.isNotEmpty()) cleanDayKey else FieldValue.delete(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

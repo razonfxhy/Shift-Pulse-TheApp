@@ -135,6 +135,10 @@ service cloud.firestore {
              data.occurredAtMillis <= 4102444800000 &&
              data.note is string &&
              data.note.size() <= 200 &&
+             (!('grossAmountCents' in data) || (data.grossAmountCents is int && data.grossAmountCents >= 0 && data.grossAmountCents <= 100000000)) &&
+             (!('expenseAmountCents' in data) || (data.expenseAmountCents is int && data.expenseAmountCents >= 0 && data.expenseAmountCents <= 100000000)) &&
+             (!('expenseSummary' in data) || (data.expenseSummary is string && data.expenseSummary.size() <= 200)) &&
+             (!('settledForDayKey' in data) || (data.settledForDayKey is string && data.settledForDayKey.size() <= 20)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -267,7 +271,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(transactionId) &&
                          incoming().keys().hasAll(['userId', 'type', 'amountCents', 'occurredAtMillis', 'note', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'type', 'amountCents', 'occurredAtMillis', 'note', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'amountCents', 'occurredAtMillis', 'note', 'grossAmountCents', 'expenseAmountCents', 'expenseSummary', 'settledForDayKey', 'createdAt', 'updatedAt']) &&
                          isValidVaultTransaction(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -275,7 +279,7 @@ service cloud.firestore {
                          isValidVaultTransaction(incoming(), userId) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountCents', 'occurredAtMillis', 'note', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amountCents', 'occurredAtMillis', 'note', 'grossAmountCents', 'expenseAmountCents', 'expenseSummary', 'settledForDayKey', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(transactionId);
       }

@@ -224,6 +224,22 @@
           "type": "string",
           "description": "Optional note (e.g., cash reserve, bKash, payout)"
         },
+        "grossAmountCents": {
+          "type": "integer",
+          "description": "Optional counted cash or gross day earning before deducting expenses (in paisa)"
+        },
+        "expenseAmountCents": {
+          "type": "integer",
+          "description": "Optional daily expenses deducted before storing net reserve (in paisa)"
+        },
+        "expenseSummary": {
+          "type": "string",
+          "description": "Optional itemized expense summary (e.g., Fuel TK 150, Food TK 100)"
+        },
+        "settledForDayKey": {
+          "type": "string",
+          "description": "Optional work day key (YYYY-MM-DD) settled in this entry"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

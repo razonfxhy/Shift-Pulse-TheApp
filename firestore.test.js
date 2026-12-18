@@ -427,7 +427,48 @@ test("VaultTransactions: owner deposit/disbursement/edit/delete succeed; cross-u
   );
 
   await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/vaultTransactions`).doc("v3_settlement").set({
+      userId: ALICE_UID,
+      type: "deposit",
+      amountCents: 120000,
+      grossAmountCents: 145000,
+      expenseAmountCents: 25000,
+      expenseSummary: "Fuel TK 150, Food TK 100",
+      settledForDayKey: "2026-12-16",
+      occurredAtMillis: Date.now() - 1800000,
+      note: "Morning 6 AM cash settlement",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/vaultTransactions`).doc("v3_settlement").update({
+      expenseAmountCents: 30000,
+      amountCents: 115000,
+      expenseSummary: "Fuel TK 200, Food TK 100",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/vaultTransactions`).doc("v_bad_exp").set({
+      userId: ALICE_UID,
+      type: "deposit",
+      amountCents: 10000,
+      expenseAmountCents: -500,
+      occurredAtMillis: Date.now() - 1000,
+      note: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
     aliceDb.collection(`users/${ALICE_UID}/vaultTransactions`).doc("v2").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/vaultTransactions`).doc("v3_settlement").delete()
   );
 });
 

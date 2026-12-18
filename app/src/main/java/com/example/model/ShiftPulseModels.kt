@@ -102,12 +102,18 @@ data class VaultTransaction(
     val amountCents: Long = 0L,
     val occurredAtMillis: Long = 0L,
     val note: String = "",
+    val grossAmountCents: Long = 0L,
+    val expenseAmountCents: Long = 0L,
+    val expenseSummary: String = "",
+    val settledForDayKey: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun isDepositEntry(): Boolean = type == TYPE_DEPOSIT
 
     fun isDisbursementEntry(): Boolean = type == TYPE_DISBURSEMENT
+
+    fun hasExpenseBreakdown(): Boolean = isDepositEntry() && expenseAmountCents > 0L
 
     companion object {
         const val TYPE_DEPOSIT = "deposit"
@@ -116,15 +122,57 @@ data class VaultTransaction(
 }
 
 @Immutable
+data class VaultLedgerEntryMeta(
+    val reserveBeforeCents: Long,
+    val reserveAfterCents: Long,
+    val pendingLentAtTimeCents: Long,
+    val cashAvailableAfterCents: Long
+)
+
+@Immutable
+data class ReserveSnapshotAtTime(
+    val targetTimeMillis: Long,
+    val storedUpToTimeCents: Long,
+    val disbursedUpToTimeCents: Long,
+    val reserveBeforeLoansCents: Long,
+    val pendingLentAtTimeCents: Long,
+    val availableCashCents: Long
+)
+
+@Immutable
+data class SettlementWindowCandidate(
+    val id: String,
+    val label: String,
+    val rangeDescription: String,
+    val dayKey: String,
+    val appEarningsCents: Long,
+    val orderCount: Int,
+    val alreadyStoredNetCents: Long,
+    val alreadyDeductedExpensesCents: Long
+)
+
+@Immutable
 data class VaultSummary(
     val currentBalanceCents: Long = 0L,
+    val reserveBeforeLentCents: Long = 0L,
+    val pendingLentCents: Long = 0L,
     val totalStoredCents: Long = 0L,
+    val totalGrossCashSettledCents: Long = 0L,
+    val totalExpensesDeductedCents: Long = 0L,
     val totalDisbursedCents: Long = 0L,
     val todayStoredCents: Long = 0L,
+    val todayExpensesDeductedCents: Long = 0L,
     val storedInFilterCents: Long = 0L,
+    val expensesInFilterCents: Long = 0L,
     val disbursedInFilterCents: Long = 0L,
     val depositCount: Int = 0,
     val disbursementCount: Int = 0,
+    val lastDisbursementMillis: Long? = null,
+    val lastDisbursementAmountCents: Long = 0L,
+    val reserveBeforeLastDisbursementCents: Long = 0L,
+    val reserveRemainingFromBeforeDisbursementCents: Long = 0L,
+    val storedAfterLastDisbursementCents: Long = 0L,
+    val ledgerMetaByTxId: Map<String, VaultLedgerEntryMeta> = emptyMap(),
     val transactions: List<VaultTransaction> = emptyList()
 )
 
@@ -175,18 +223,23 @@ data class LentSummary(
 data class IncomeVsStoredComparison(
     val todayIncomeCents: Long = 0L,
     val todayStoredCents: Long = 0L,
+    val todayExpensesCents: Long = 0L,
     val todayDifferenceCents: Long = 0L,
     val filterLabel: String = "",
     val filteredIncomeCents: Long = 0L,
     val filteredStoredCents: Long = 0L,
+    val filteredExpensesCents: Long = 0L,
     val filteredDisbursedCents: Long = 0L,
     val filteredDifferenceCents: Long = 0L,
     val lifetimeIncomeCents: Long = 0L,
     val lifetimeStoredCents: Long = 0L,
+    val lifetimeExpensesCents: Long = 0L,
     val lifetimeDisbursedCents: Long = 0L,
+    val reserveBeforeLentCents: Long = 0L,
     val currentCashHeldCents: Long = 0L,
     val pendingLentCents: Long = 0L,
     val lifetimeIncomeVsStoredDiffCents: Long = 0L,
+    val lifetimeIncomeVsAccountedDiffCents: Long = 0L,
     val lifetimeIncomeVsCashDiffCents: Long = 0L,
     val effectiveCashWithLentCents: Long = 0L
 )
@@ -934,35 +987,221 @@ object MetricsCalculator {
         return orderEarnings + questEarnings
     }
 
+    fun computePendingLentAt(
+        lentRecords: List<LentRecord>,
+        targetTimeMillis: Long
+    ): Long {
+        return lentRecords.sumOf { rec ->
+            if (rec.lentAtMillis > targetTimeMillis) {
+                0L
+            } else if (!rec.isReturnedEntry()) {
+                (rec.amountCents - rec.returnedAmountCents).coerceAtLeast(0L)
+            } else if (rec.returnedAtMillis != null && rec.returnedAtMillis > targetTimeMillis) {
+                rec.amountCents.coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        }
+    }
+
+    fun computeReserveAvailableAt(
+        transactions: List<VaultTransaction>,
+        lentRecords: List<LentRecord>,
+        targetTimeMillis: Long,
+        excludingTransactionId: String? = null
+    ): ReserveSnapshotAtTime {
+        var storedUpTo = 0L
+        var disbursedUpTo = 0L
+        transactions.forEach { tx ->
+            if (excludingTransactionId != null && tx.id == excludingTransactionId) return@forEach
+            if (tx.occurredAtMillis <= targetTimeMillis) {
+                val amt = tx.amountCents.coerceAtLeast(0L)
+                if (tx.isDepositEntry()) {
+                    storedUpTo += amt
+                } else if (tx.isDisbursementEntry()) {
+                    disbursedUpTo += amt
+                }
+            }
+        }
+        val reserveBeforeLoans = storedUpTo - disbursedUpTo
+        val pendingLentAtTime = computePendingLentAt(lentRecords, targetTimeMillis)
+        return ReserveSnapshotAtTime(
+            targetTimeMillis = targetTimeMillis,
+            storedUpToTimeCents = storedUpTo,
+            disbursedUpToTimeCents = disbursedUpTo,
+            reserveBeforeLoansCents = reserveBeforeLoans,
+            pendingLentAtTimeCents = pendingLentAtTime,
+            availableCashCents = reserveBeforeLoans - pendingLentAtTime
+        )
+    }
+
+    fun isMorningSettlementHours(nowMillis: Long): Boolean {
+        val (hour, _) = Formatters.extractHourMinute(nowMillis)
+        return hour in 0..9
+    }
+
+    fun computeSettlementCandidates(
+        orders: List<DeliveryOrder>,
+        quests: List<QuestBonus>,
+        vaultTransactions: List<VaultTransaction>,
+        nowMillis: Long
+    ): List<SettlementWindowCandidate> {
+        val cal = Calendar.getInstance()
+        val todayStart = startOfDayMillis(cal, nowMillis)
+        val todayEnd = FoodiDailyQuestSpec.dayEndMillis(todayStart)
+        cal.timeInMillis = todayStart
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        val yesterdayStart = cal.timeInMillis
+        val yesterdayEnd = FoodiDailyQuestSpec.dayEndMillis(yesterdayStart)
+
+        // Work cycle for riders settling at 4-8 AM: Yesterday 6:00 AM -> Today 7:59:59 AM
+        cal.timeInMillis = yesterdayStart
+        cal.set(Calendar.HOUR_OF_DAY, 6)
+        val yesterdayCycleStart = cal.timeInMillis
+
+        cal.timeInMillis = todayStart
+        cal.set(Calendar.HOUR_OF_DAY, 7)
+        cal.set(Calendar.MINUTE, 59)
+        cal.set(Calendar.SECOND, 59)
+        cal.set(Calendar.MILLISECOND, 999)
+        val yesterdayCycleEnd = cal.timeInMillis
+
+        val yesterdayKey = FoodiDailyQuestSpec.dayKeyForMillis(yesterdayStart)
+        val todayKey = FoodiDailyQuestSpec.dayKeyForMillis(todayStart)
+        val yesterdayLabel = Formatters.formatDateShort(yesterdayStart)
+        val todayLabel = Formatters.formatDateShort(todayStart)
+
+        fun buildCandidate(
+            id: String,
+            label: String,
+            rangeDescription: String,
+            dayKey: String,
+            startMs: Long,
+            endMs: Long
+        ): SettlementWindowCandidate {
+            val matchingOrders = orders.filter { it.completedAtMillis in startMs..endMs }
+            val orderCents = matchingOrders.sumOf { it.totalCents }
+            val questCents = quests.sumOf { q ->
+                if (q.status == QuestBonus.STATUS_CLAIMED &&
+                    q.earnedAtMillis != null &&
+                    q.bonusAmountCents > 0L &&
+                    q.earnedAtMillis in startMs..endMs
+                ) {
+                    q.bonusAmountCents
+                } else {
+                    0L
+                }
+            }
+            val settledForDay = vaultTransactions.filter {
+                it.isDepositEntry() && it.settledForDayKey == dayKey
+            }
+            return SettlementWindowCandidate(
+                id = id,
+                label = label,
+                rangeDescription = rangeDescription,
+                dayKey = dayKey,
+                appEarningsCents = orderCents + questCents,
+                orderCount = matchingOrders.size,
+                alreadyStoredNetCents = settledForDay.sumOf { it.amountCents.coerceAtLeast(0L) },
+                alreadyDeductedExpensesCents = settledForDay.sumOf { it.expenseAmountCents.coerceAtLeast(0L) }
+            )
+        }
+
+        return listOf(
+            buildCandidate(
+                id = "yesterday_cycle",
+                label = "$yesterdayLabel + Night",
+                rangeDescription = "$yesterdayLabel 6 AM – $todayLabel 8 AM",
+                dayKey = yesterdayKey,
+                startMs = yesterdayCycleStart,
+                endMs = yesterdayCycleEnd
+            ),
+            buildCandidate(
+                id = "yesterday_cal",
+                label = "Yesterday ($yesterdayLabel)",
+                rangeDescription = "$yesterdayLabel 12 AM – 11:59 PM",
+                dayKey = yesterdayKey,
+                startMs = yesterdayStart,
+                endMs = yesterdayEnd
+            ),
+            buildCandidate(
+                id = "today",
+                label = "Today ($todayLabel)",
+                rangeDescription = "$todayLabel 12 AM – 11:59 PM",
+                dayKey = todayKey,
+                startMs = todayStart,
+                endMs = todayEnd
+            )
+        )
+    }
+
     fun computeVaultSummary(
         transactions: List<VaultTransaction>,
         filter: DateTimeFilter,
-        nowMillis: Long
+        nowMillis: Long,
+        lentRecords: List<LentRecord> = emptyList()
     ): VaultSummary {
-        val sorted = transactions.sortedByDescending { it.occurredAtMillis }
+        val sortedDesc = transactions.sortedByDescending { it.occurredAtMillis }
+        val sortedAsc = transactions.sortedWith(
+            compareBy<VaultTransaction> { it.occurredAtMillis }
+                .thenBy { it.isDisbursementEntry() }
+        )
         val todayStart = startOfDayMillis(nowMillis)
         val todayEnd = FoodiDailyQuestSpec.dayEndMillis(todayStart)
         val (startBound, endBound) = resolveFilterBounds(filter, nowMillis)
 
         var totalStored = 0L
+        var totalGrossCash = 0L
+        var totalExpensesDeducted = 0L
         var totalDisbursed = 0L
         var todayStored = 0L
+        var todayExpenses = 0L
         var storedInFilter = 0L
+        var expensesInFilter = 0L
         var disbursedInFilter = 0L
         var depositCount = 0
         var disbursementCount = 0
 
-        sorted.forEach { tx ->
+        var runningReserve = 0L
+        val ledgerMetaByTxId = HashMap<String, VaultLedgerEntryMeta>(sortedAsc.size)
+        var lastDisbTx: VaultTransaction? = null
+        var lastDisbIndex = -1
+
+        sortedAsc.forEachIndexed { idx, tx ->
             val amt = tx.amountCents.coerceAtLeast(0L)
+            val expAmt = if (tx.isDepositEntry()) tx.expenseAmountCents.coerceAtLeast(0L) else 0L
+            val grossAmt = if (tx.isDepositEntry()) {
+                if (tx.grossAmountCents > 0L) tx.grossAmountCents else (amt + expAmt)
+            } else {
+                0L
+            }
             val inFilter = startBound == null || endBound == null || tx.occurredAtMillis in startBound..endBound
+
+            val before = runningReserve
+            val after = if (tx.isDepositEntry()) before + amt else before - amt
+            runningReserve = after
+            val pendingAtTx = computePendingLentAt(lentRecords, tx.occurredAtMillis)
+            if (tx.id.isNotBlank()) {
+                ledgerMetaByTxId[tx.id] = VaultLedgerEntryMeta(
+                    reserveBeforeCents = before,
+                    reserveAfterCents = after,
+                    pendingLentAtTimeCents = pendingAtTx,
+                    cashAvailableAfterCents = after - pendingAtTx
+                )
+            }
+
             if (tx.isDepositEntry()) {
                 totalStored += amt
+                totalGrossCash += grossAmt
+                totalExpensesDeducted += expAmt
                 depositCount += 1
                 if (tx.occurredAtMillis in todayStart..todayEnd) {
                     todayStored += amt
+                    todayExpenses += expAmt
                 }
                 if (inFilter) {
                     storedInFilter += amt
+                    expensesInFilter += expAmt
                 }
             } else if (tx.isDisbursementEntry()) {
                 totalDisbursed += amt
@@ -970,20 +1209,50 @@ object MetricsCalculator {
                 if (inFilter) {
                     disbursedInFilter += amt
                 }
+                lastDisbTx = tx
+                lastDisbIndex = idx
             }
         }
 
-        val balance = (totalStored - totalDisbursed).coerceAtLeast(0L)
+        val lastDisbId = lastDisbTx?.id
+        val lastDisbMeta = if (!lastDisbId.isNullOrBlank()) ledgerMetaByTxId[lastDisbId] else null
+        val storedAfterLastDisb = if (lastDisbIndex >= 0) {
+            sortedAsc.drop(lastDisbIndex + 1)
+                .filter { it.isDepositEntry() }
+                .sumOf { it.amountCents.coerceAtLeast(0L) }
+        } else {
+            0L
+        }
+
+        val reserveBeforeLent = totalStored - totalDisbursed
+        val pendingLent = lentRecords.sumOf { rec ->
+            if (rec.isReturnedEntry()) 0L
+            else (rec.amountCents - rec.returnedAmountCents).coerceAtLeast(0L)
+        }
+        val currentBalance = reserveBeforeLent - pendingLent
+
         return VaultSummary(
-            currentBalanceCents = balance,
+            currentBalanceCents = currentBalance,
+            reserveBeforeLentCents = reserveBeforeLent,
+            pendingLentCents = pendingLent,
             totalStoredCents = totalStored,
+            totalGrossCashSettledCents = totalGrossCash,
+            totalExpensesDeductedCents = totalExpensesDeducted,
             totalDisbursedCents = totalDisbursed,
             todayStoredCents = todayStored,
+            todayExpensesDeductedCents = todayExpenses,
             storedInFilterCents = storedInFilter,
+            expensesInFilterCents = expensesInFilter,
             disbursedInFilterCents = disbursedInFilter,
             depositCount = depositCount,
             disbursementCount = disbursementCount,
-            transactions = sorted
+            lastDisbursementMillis = lastDisbTx?.occurredAtMillis,
+            lastDisbursementAmountCents = lastDisbTx?.amountCents?.coerceAtLeast(0L) ?: 0L,
+            reserveBeforeLastDisbursementCents = lastDisbMeta?.reserveBeforeCents ?: 0L,
+            reserveRemainingFromBeforeDisbursementCents = lastDisbMeta?.reserveAfterCents ?: 0L,
+            storedAfterLastDisbursementCents = storedAfterLastDisb,
+            ledgerMetaByTxId = ledgerMetaByTxId,
+            transactions = sortedDesc
         )
     }
 
@@ -1059,6 +1328,7 @@ object MetricsCalculator {
     ): IncomeVsStoredComparison {
         val todayIncome = computeTodayEarningsCents(orders, quests, nowMillis)
         val todayStored = vaultSummary.todayStoredCents
+        val todayExpenses = vaultSummary.todayExpensesDeductedCents
 
         val (startBound, endBound) = resolveFilterBounds(filter, nowMillis)
         val filteredOrderCents = orders.sumOf { order ->
@@ -1093,24 +1363,32 @@ object MetricsCalculator {
             }
         }
         val lifetimeIncome = lifetimeOrderCents + lifetimeQuestCents
+        val reserveBeforeLent = vaultSummary.reserveBeforeLentCents
         val currentCash = vaultSummary.currentBalanceCents
         val pendingLent = lentSummary.totalOutstandingCents
+        val lifetimeExpenses = vaultSummary.totalExpensesDeductedCents
+        val lifetimeStored = vaultSummary.totalStoredCents
 
         return IncomeVsStoredComparison(
             todayIncomeCents = todayIncome,
             todayStoredCents = todayStored,
-            todayDifferenceCents = todayIncome - todayStored,
+            todayExpensesCents = todayExpenses,
+            todayDifferenceCents = todayIncome - todayStored - todayExpenses,
             filterLabel = formatFilterSummary(filter),
             filteredIncomeCents = filteredIncome,
             filteredStoredCents = vaultSummary.storedInFilterCents,
+            filteredExpensesCents = vaultSummary.expensesInFilterCents,
             filteredDisbursedCents = vaultSummary.disbursedInFilterCents,
-            filteredDifferenceCents = filteredIncome - vaultSummary.storedInFilterCents,
+            filteredDifferenceCents = filteredIncome - vaultSummary.storedInFilterCents - vaultSummary.expensesInFilterCents,
             lifetimeIncomeCents = lifetimeIncome,
-            lifetimeStoredCents = vaultSummary.totalStoredCents,
+            lifetimeStoredCents = lifetimeStored,
+            lifetimeExpensesCents = lifetimeExpenses,
             lifetimeDisbursedCents = vaultSummary.totalDisbursedCents,
+            reserveBeforeLentCents = reserveBeforeLent,
             currentCashHeldCents = currentCash,
             pendingLentCents = pendingLent,
-            lifetimeIncomeVsStoredDiffCents = lifetimeIncome - vaultSummary.totalStoredCents,
+            lifetimeIncomeVsStoredDiffCents = lifetimeIncome - lifetimeStored,
+            lifetimeIncomeVsAccountedDiffCents = lifetimeIncome - (lifetimeStored + lifetimeExpenses),
             lifetimeIncomeVsCashDiffCents = lifetimeIncome - currentCash,
             effectiveCashWithLentCents = currentCash + pendingLent
         )

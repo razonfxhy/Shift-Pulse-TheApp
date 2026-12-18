@@ -501,7 +501,7 @@ class ShiftPulseMetricsTest {
         )
 
         val filter = DateTimeFilter(preset = TimeFilterPreset.TODAY)
-        val vaultSummary = MetricsCalculator.computeVaultSummary(vaultTx, filter, now)
+        val vaultSummary = MetricsCalculator.computeVaultSummary(vaultTx, filter, now, lentRecords)
         val lentSummary = MetricsCalculator.computeLentSummary(lentRecords, now)
         val comparison = MetricsCalculator.computeIncomeVsStored(
             orders = orders,
@@ -524,11 +524,157 @@ class ShiftPulseMetricsTest {
 
         assertEquals(210_000L, comparison.lifetimeIncomeCents)
         assertEquals(150_000L, comparison.lifetimeStoredCents)
-        assertEquals(120_000L, comparison.currentCashHeldCents) // 150k - 30k
+        assertEquals(120_000L, comparison.reserveBeforeLentCents) // 150k stored - 30k disbursed
+        assertEquals(50_000L, comparison.currentCashHeldCents)   // 120k reserve - 70k pending lent
+        assertEquals(50_000L, vaultSummary.currentBalanceCents)
         assertEquals(60_000L, comparison.lifetimeIncomeVsStoredDiffCents)
-        assertEquals(90_000L, comparison.lifetimeIncomeVsCashDiffCents)
+        assertEquals(160_000L, comparison.lifetimeIncomeVsCashDiffCents) // 210k - 50k
         assertEquals(70_000L, comparison.pendingLentCents)
-        assertEquals(190_000L, comparison.effectiveCashWithLentCents) // 120k + 70k
+        assertEquals(120_000L, comparison.effectiveCashWithLentCents) // 50k + 70k
+    }
+
+    @Test
+    fun `computeVaultSummary minuses pending lent and traces reserve before and after disbursed time`() {
+        val base = 1_765_000_000_000L
+        val transactions = listOf(
+            VaultTransaction(
+                id = "d1",
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = 100_000L,
+                grossAmountCents = 120_000L,
+                expenseAmountCents = 20_000L,
+                expenseSummary = "Fuel ৳200",
+                settledForDayKey = "2026-12-09",
+                occurredAtMillis = base + 1_000L
+            ),
+            VaultTransaction(
+                id = "d2",
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = 80_000L,
+                occurredAtMillis = base + 2_000L
+            ),
+            VaultTransaction(
+                id = "w1",
+                type = VaultTransaction.TYPE_DISBURSEMENT,
+                amountCents = 70_000L,
+                occurredAtMillis = base + 3_000L
+            ),
+            VaultTransaction(
+                id = "d3",
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = 50_000L,
+                occurredAtMillis = base + 4_000L
+            )
+        )
+        val lentRecords = listOf(
+            LentRecord(
+                id = "l1",
+                borrowerName = "Sakib",
+                amountCents = 30_000L,
+                returnedAmountCents = 10_000L,
+                lentAtMillis = base + 2_500L,
+                dueBackAtMillis = base + 100_000L,
+                status = LentRecord.STATUS_OUTSTANDING
+            )
+        )
+
+        val summary = MetricsCalculator.computeVaultSummary(
+            transactions = transactions,
+            filter = DateTimeFilter(preset = TimeFilterPreset.ALL),
+            nowMillis = base + 5_000L,
+            lentRecords = lentRecords
+        )
+
+        assertEquals(230_000L, summary.totalStoredCents)
+        assertEquals(20_000L, summary.totalExpensesDeductedCents)
+        assertEquals(250_000L, summary.totalGrossCashSettledCents)
+        assertEquals(70_000L, summary.totalDisbursedCents)
+        assertEquals(160_000L, summary.reserveBeforeLentCents) // 230k - 70k
+        assertEquals(20_000L, summary.pendingLentCents)
+        assertEquals(140_000L, summary.currentBalanceCents) // 160k - 20k pending lent
+
+        // Disbursed at base+3000: only d1 (100k) + d2 (80k) existed BEFORE disbursement time
+        assertEquals(180_000L, summary.reserveBeforeLastDisbursementCents)
+        assertEquals(110_000L, summary.reserveRemainingFromBeforeDisbursementCents) // 180k - 70k
+        assertEquals(50_000L, summary.storedAfterLastDisbursementCents) // d3 added after w1
+
+        val w1Meta = summary.ledgerMetaByTxId["w1"]
+        assertNotNull(w1Meta)
+        assertEquals(180_000L, w1Meta!!.reserveBeforeCents)
+        assertEquals(110_000L, w1Meta.reserveAfterCents)
+        assertEquals(20_000L, w1Meta.pendingLentAtTimeCents)
+        assertEquals(90_000L, w1Meta.cashAvailableAfterCents)
+
+        // Check chronological snapshot before d2 (at base+1500): only d1 (100k) available, no lent yet
+        val beforeD2 = MetricsCalculator.computeReserveAvailableAt(
+            transactions = transactions,
+            lentRecords = lentRecords,
+            targetTimeMillis = base + 1_500L
+        )
+        assertEquals(100_000L, beforeD2.reserveBeforeLoansCents)
+        assertEquals(0L, beforeD2.pendingLentAtTimeCents)
+        assertEquals(100_000L, beforeD2.availableCashCents)
+    }
+
+    @Test
+    fun `computeSettlementCandidates includes 4 to 8 AM work cycle and sums expenses`() {
+        val cal = Calendar.getInstance()
+        cal.set(2026, Calendar.DECEMBER, 10, 6, 30, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val morningNow = cal.timeInMillis // 6:30 AM Dec 10
+
+        cal.set(2026, Calendar.DECEMBER, 9, 14, 0, 0)
+        val yesterdayDayOrderMs = cal.timeInMillis
+        cal.set(2026, Calendar.DECEMBER, 10, 2, 30, 0)
+        val lateNightOrderMs = cal.timeInMillis // 2:30 AM Dec 10 belongs to Dec 9 work cycle
+        cal.set(2026, Calendar.DECEMBER, 10, 6, 0, 0)
+        val morningSettleMs = cal.timeInMillis
+
+        assertTrue(MetricsCalculator.isMorningSettlementHours(morningNow))
+
+        val orders = listOf(
+            DeliveryOrder(id = "o1", basePayCents = 80_000L, tipCents = 5_000L, completedAtMillis = yesterdayDayOrderMs),
+            DeliveryOrder(id = "o2", basePayCents = 30_000L, tipCents = 5_000L, completedAtMillis = lateNightOrderMs)
+        )
+        val quests = listOf(
+            QuestBonus(
+                id = "q1",
+                bonusAmountCents = 10_000L,
+                status = QuestBonus.STATUS_CLAIMED,
+                earnedAtMillis = yesterdayDayOrderMs
+            )
+        )
+        val yesterdayKey = FoodiDailyQuestSpec.dayKeyForMillis(yesterdayDayOrderMs)
+        val vaultTx = listOf(
+            VaultTransaction(
+                id = "vs1",
+                type = VaultTransaction.TYPE_DEPOSIT,
+                amountCents = 95_000L,
+                grossAmountCents = 115_000L,
+                expenseAmountCents = 20_000L,
+                expenseSummary = "Fuel ৳150, Food ৳50",
+                settledForDayKey = yesterdayKey,
+                occurredAtMillis = morningSettleMs
+            )
+        )
+
+        val candidates = MetricsCalculator.computeSettlementCandidates(
+            orders = orders,
+            quests = quests,
+            vaultTransactions = vaultTx,
+            nowMillis = morningNow
+        )
+
+        val cycleCandidate = candidates.first { it.id == "yesterday_cycle" }
+        assertEquals(yesterdayKey, cycleCandidate.dayKey)
+        assertEquals(2, cycleCandidate.orderCount)
+        assertEquals(130_000L, cycleCandidate.appEarningsCents) // 85k + 35k + 10k quest
+        assertEquals(95_000L, cycleCandidate.alreadyStoredNetCents)
+        assertEquals(20_000L, cycleCandidate.alreadyDeductedExpensesCents)
+
+        val yesterdayCal = candidates.first { it.id == "yesterday_cal" }
+        assertEquals(1, yesterdayCal.orderCount) // excludes 2:30 AM next-day drop
+        assertEquals(95_000L, yesterdayCal.appEarningsCents)
     }
 
     @Test

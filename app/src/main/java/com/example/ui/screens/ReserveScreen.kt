@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +84,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +92,8 @@ import com.example.R
 import com.example.model.Formatters
 import com.example.model.IncomeVsStoredComparison
 import com.example.model.LentRecord
+import com.example.model.SettlementWindowCandidate
+import com.example.model.VaultLedgerEntryMeta
 import com.example.model.VaultTransaction
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
@@ -124,10 +128,22 @@ private enum class LentFilter(val label: String) {
     ALL("All")
 }
 
+private enum class QuickStoreMode(val label: String) {
+    SETTLE_DAY("Settle Day (Cash − Exp)"),
+    QUICK_STORE("Quick Store")
+}
+
 @Composable
 fun ReserveScreen(
     data: ShiftPulseDashboardData,
-    onQuickStoreVault: (amountCents: Long) -> Unit,
+    onQuickStoreVault: (
+        amountCents: Long,
+        grossAmountCents: Long,
+        expenseAmountCents: Long,
+        expenseSummary: String,
+        settledForDayKey: String,
+        note: String
+    ) -> Unit,
     onOpenStoreVaultDialog: () -> Unit,
     onOpenDisburseVaultDialog: () -> Unit,
     onEditVaultTransaction: (VaultTransaction) -> Unit,
@@ -189,7 +205,7 @@ fun ReserveScreen(
                 .fillMaxSize(),
             contentPadding = PaddingValues(bottom = 14.dp)
         ) {
-            // 1. Overlapping Foodi Burnt-Orange Gradient Header + Floating Balance Card
+            // 1. Overlapping Foodi Burnt-Orange Gradient Header + Floating Balance & Morning Settle Card
             item(key = "wallet_hero_header", contentType = "hero_card") {
                 val primaryColor = MaterialTheme.colorScheme.primary
                 val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
@@ -221,7 +237,7 @@ fun ReserveScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(18.dp)
+                                .padding(16.dp)
                                 .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -231,7 +247,11 @@ fun ReserveScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "Current Stored Balance",
+                                    text = if (vault.pendingLentCents > 0L) {
+                                        "Current Stored Cash (Net)"
+                                    } else {
+                                        "Current Stored Balance"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -254,13 +274,45 @@ fun ReserveScreen(
                             Text(
                                 text = Formatters.formatTk(vault.currentBalanceCents),
                                 style = TabularHeroNumberStyle.copy(fontSize = 34.sp),
-                                color = if (vault.currentBalanceCents > 0L) {
-                                    semanticColors.basePay
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
+                                color = when {
+                                    vault.currentBalanceCents > 0L -> semanticColors.basePay
+                                    vault.currentBalanceCents < 0L -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 },
                                 modifier = Modifier.testTag("vault_available_balance")
                             )
+
+                            if (vault.pendingLentCents > 0L) {
+                                Surface(
+                                    color = semanticColors.peachSoft,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            activeSection = WalletSectionTab.LENT
+                                            scope.launch { listState.animateScrollToItem(4) }
+                                        }
+                                        .testTag("vault_pending_lent_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Pending Lent: −${Formatters.formatTk(vault.pendingLentCents)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "(minused from stored)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
 
                             LinearProgressIndicator(
                                 progress = { retainedFraction },
@@ -272,6 +324,42 @@ fun ReserveScreen(
                                 trackColor = semanticColors.subtleBorder
                             )
 
+                            // Clear reserve deduction breakdown
+                            if (vault.totalStoredCents > 0L || vault.pendingLentCents > 0L || vault.lastDisbursementMillis != null) {
+                                Surface(
+                                    color = semanticColors.cardElevated,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        ComparisonBreakdownRow(
+                                            label = "Reserve (Stored − Disbursed)",
+                                            value = Formatters.formatTk(vault.reserveBeforeLentCents),
+                                            valueColor = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (vault.pendingLentCents > 0L) {
+                                            ComparisonBreakdownRow(
+                                                label = "Minus Pending Lent (${lent.activeLoansCount})",
+                                                value = "−${Formatters.formatTk(vault.pendingLentCents)}",
+                                                valueColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        if (vault.lastDisbursementMillis != null) {
+                                            HorizontalDivider(color = semanticColors.subtleBorder.copy(alpha = 0.6f))
+                                            Text(
+                                                text = "Last Disbursed (${Formatters.formatDateTime(vault.lastDisbursementMillis)}): Before ${Formatters.formatTk(vault.reserveBeforeLastDisbursementCents)} − ${Formatters.formatTk(vault.lastDisbursementAmountCents)} = ${Formatters.formatTk(vault.reserveRemainingFromBeforeDisbursementCents)} left" +
+                                                    if (vault.storedAfterLastDisbursementCents > 0L) " (+${Formatters.formatTk(vault.storedAfterLastDisbursementCents)} added after)" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -281,8 +369,15 @@ fun ReserveScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (vault.totalExpensesDeductedCents > 0L) {
+                                    Text(
+                                        text = "Exp −${Formatters.formatTk(vault.totalExpensesDeductedCents)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
-                                    text = "Disbursed ${Formatters.formatTk(vault.totalDisbursedCents)}",
+                                    text = "Out ${Formatters.formatTk(vault.totalDisbursedCents)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -290,7 +385,9 @@ fun ReserveScreen(
 
                             QuickWalletActionArea(
                                 todayEarnedCents = data.todayEarnedCents,
-                                canDisburse = vault.currentBalanceCents > 0L,
+                                settlementCandidates = data.settlementCandidates,
+                                isMorningSettlementWindow = data.isMorningSettlementWindow,
+                                canDisburse = vault.currentBalanceCents > 0L || vault.reserveBeforeLentCents > 0L,
                                 onQuickStoreVault = onQuickStoreVault,
                                 onOpenStoreVaultDialog = onOpenStoreVaultDialog,
                                 onOpenDisburseVaultDialog = {
@@ -303,7 +400,7 @@ fun ReserveScreen(
                 }
             }
 
-            // 2. Two Muted Gray Summary Cards Side-by-Side (Total Stored & Money Lent Out)
+            // 2. Two Muted Gray Summary Cards Side-by-Side (Total Stored & Pending Lent)
             item(key = "wallet_kpi_cards", contentType = "kpi_row") {
                 Row(
                     modifier = Modifier
@@ -313,7 +410,11 @@ fun ReserveScreen(
                 ) {
                     FoodiWalletStatCard(
                         icon = Icons.Rounded.TrendingUp,
-                        subtitle = "Total Stored (${vault.depositCount})",
+                        subtitle = if (vault.totalExpensesDeductedCents > 0L) {
+                            "Stored (${vault.depositCount}) · Exp −${Formatters.formatTk(vault.totalExpensesDeductedCents)}"
+                        } else {
+                            "Total Stored (${vault.depositCount})"
+                        },
                         value = Formatters.formatTk(vault.totalStoredCents),
                         onClick = {
                             activeSection = WalletSectionTab.LEDGER
@@ -327,12 +428,12 @@ fun ReserveScreen(
                     FoodiWalletStatCard(
                         icon = Icons.Rounded.Payments,
                         subtitle = when {
-                            lent.overdueLoansCount > 0 -> "${lent.activeLoansCount} active · ${lent.overdueLoansCount} overdue"
-                            lent.activeLoansCount > 0 -> "${lent.activeLoansCount} pending to return"
+                            lent.overdueLoansCount > 0 -> "${lent.activeLoansCount} pending · ${lent.overdueLoansCount} overdue"
+                            lent.activeLoansCount > 0 -> "${lent.activeLoansCount} pending · minused"
                             else -> "Tap to track lent cash"
                         },
                         value = if (lent.totalOutstandingCents > 0L) {
-                            Formatters.formatTk(lent.totalOutstandingCents)
+                            "−${Formatters.formatTk(lent.totalOutstandingCents)}"
                         } else {
                             "Lent Out"
                         },
@@ -408,7 +509,7 @@ fun ReserveScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
-                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        textAlign = TextAlign.Center
                                     )
                                 }
                             }
@@ -433,7 +534,7 @@ fun ReserveScreen(
                                 border = BorderStroke(1.dp, semanticColors.subtleBorder),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .height(38.dp)
+                                    .height(40.dp)
                                     .testTag("reserve_add_entry_button")
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -476,12 +577,12 @@ fun ReserveScreen(
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
-                                    text = "To receive: ${Formatters.formatTk(lent.totalOutstandingCents)}",
+                                    text = "Minused from stored: −${Formatters.formatTk(lent.totalOutstandingCents)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (lent.overdueLoansCount > 0) {
                                         MaterialTheme.colorScheme.error
                                     } else {
-                                        semanticColors.basePay
+                                        MaterialTheme.colorScheme.primary
                                     }
                                 )
                             }
@@ -490,7 +591,7 @@ fun ReserveScreen(
                                 shape = RoundedCornerShape(20.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .height(38.dp)
+                                    .height(40.dp)
                                     .testTag("lent_add_button")
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -536,11 +637,11 @@ fun ReserveScreen(
                                     "No ${activeFilter.label.lowercase()} entries yet"
                                 },
                                 subtitle = if (vault.transactions.isEmpty()) {
-                                    "Store an amount after every shift or end of day and disburse all together whenever you need."
+                                    "Settle your daily cash at 4–8 AM after deducting fuel, food & other expenses to track your stored reserve."
                                 } else {
                                     "Switch filter above or add a new entry."
                                 },
-                                actionLabel = "Store Daily Amount",
+                                actionLabel = "Settle & Store Cash",
                                 onAction = onOpenStoreVaultDialog
                             )
                         }
@@ -554,6 +655,7 @@ fun ReserveScreen(
                         Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                             ReserveTransactionCard(
                                 tx = tx,
+                                ledgerMeta = vault.ledgerMetaByTxId[tx.id],
                                 onEdit = { onEditVaultTransaction(tx) },
                                 onDelete = { pendingDeleteTarget = tx },
                                 modifier = Modifier.animateItem()
@@ -572,7 +674,7 @@ fun ReserveScreen(
                                     "No ${activeLentFilter.label.lowercase()} loans"
                                 },
                                 subtitle = if (lent.records.isEmpty()) {
-                                    "Record who you gave money to, when you gave it, and the date to get it back."
+                                    "Record who you gave money to, when you gave it, and the return date. Pending loans automatically minus from Current Stored Cash."
                                 } else {
                                     "Switch filter above or record a new loan."
                                 },
@@ -675,6 +777,7 @@ private fun IncomeVsStoredComparisonCard(
 
     val incomeCents: Long
     val storedCents: Long
+    val expensesCents: Long
     val scopeSubtitle: String
     val differenceCents: Long
 
@@ -682,24 +785,27 @@ private fun IncomeVsStoredComparisonCard(
         ComparisonScope.TODAY -> {
             incomeCents = comparison.todayIncomeCents
             storedCents = comparison.todayStoredCents
+            expensesCents = comparison.todayExpensesCents
             differenceCents = comparison.todayDifferenceCents
-            scopeSubtitle = "Today's pay vs. stored today"
+            scopeSubtitle = "Today's pay vs. stored & expenses"
         }
         ComparisonScope.FILTER -> {
             incomeCents = comparison.filteredIncomeCents
             storedCents = comparison.filteredStoredCents
+            expensesCents = comparison.filteredExpensesCents
             differenceCents = comparison.filteredDifferenceCents
             scopeSubtitle = comparison.filterLabel.ifBlank { "Active time filter" }
         }
         ComparisonScope.ALL_TIME -> {
             incomeCents = comparison.lifetimeIncomeCents
             storedCents = comparison.lifetimeStoredCents
-            differenceCents = comparison.lifetimeIncomeVsStoredDiffCents
-            scopeSubtitle = "Lifetime earnings vs. stored reserve & cash held"
+            expensesCents = comparison.lifetimeExpensesCents
+            differenceCents = comparison.lifetimeIncomeVsAccountedDiffCents
+            scopeSubtitle = "Lifetime earnings vs. stored, expenses & pending lent"
         }
     }
 
-    val maxBarBase = maxOf(incomeCents, storedCents, comparison.currentCashHeldCents, 1L)
+    val maxBarBase = maxOf(incomeCents, storedCents + expensesCents, comparison.currentCashHeldCents, 1L)
     val incomeFraction = (incomeCents.toFloat() / maxBarBase.toFloat()).coerceIn(0f, 1f)
     val storedFraction = (storedCents.toFloat() / maxBarBase.toFloat()).coerceIn(0f, 1f)
 
@@ -711,17 +817,17 @@ private fun IncomeVsStoredComparisonCard(
         differenceCents > 0L -> {
             diffColor = MaterialTheme.colorScheme.primary
             diffHeadline = "+${Formatters.formatTk(differenceCents)}"
-            diffExplanation = "Earning is higher than stored"
+            diffExplanation = if (expensesCents > 0L) "Unstored after expenses" else "Earning is higher than stored"
         }
         differenceCents < 0L -> {
             diffColor = semanticColors.basePay
             diffHeadline = Formatters.formatTk(abs(differenceCents))
-            diffExplanation = "Stored exceeds period earnings"
+            diffExplanation = "Stored + expenses exceed earnings"
         }
         else -> {
             diffColor = semanticColors.basePay
             diffHeadline = "TK 0"
-            diffExplanation = "Earnings match stored exactly"
+            diffExplanation = "Earnings match accounted cash"
         }
     }
 
@@ -766,7 +872,7 @@ private fun IncomeVsStoredComparisonCard(
                     }
                     Column {
                         Text(
-                            text = "Income vs. Stored",
+                            text = "Income vs. Stored & Cash",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -805,7 +911,7 @@ private fun IncomeVsStoredComparisonCard(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
                             modifier = Modifier.padding(vertical = 7.dp)
                         )
                     }
@@ -852,9 +958,11 @@ private fun IncomeVsStoredComparisonCard(
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Stored",
+                            text = if (expensesCents > 0L) "Net Stored (Exp ${Formatters.formatTk(expensesCents)})" else "Stored",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = Formatters.formatTk(storedCents),
@@ -889,7 +997,7 @@ private fun IncomeVsStoredComparisonCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Difference (Earning − Stored)",
+                            text = if (expensesCents > 0L) "Difference (Earning − Stored − Exp)" else "Difference (Earning − Stored)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -914,10 +1022,30 @@ private fun IncomeVsStoredComparisonCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 ComparisonBreakdownRow(
-                    label = "Cash you have now (in reserve)",
-                    value = Formatters.formatTk(comparison.currentCashHeldCents),
-                    valueColor = semanticColors.basePay
+                    label = "Reserve (Stored − Disbursed)",
+                    value = Formatters.formatTk(comparison.reserveBeforeLentCents),
+                    valueColor = MaterialTheme.colorScheme.onSurface
                 )
+                if (comparison.pendingLentCents > 0L) {
+                    ComparisonBreakdownRow(
+                        label = "Pending Lent (minused from stored)",
+                        value = "−${Formatters.formatTk(comparison.pendingLentCents)}",
+                        valueColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+                ComparisonBreakdownRow(
+                    label = "Current Stored Cash (in hand)",
+                    value = Formatters.formatTk(comparison.currentCashHeldCents),
+                    valueColor = if (comparison.currentCashHeldCents >= 0L) semanticColors.basePay else MaterialTheme.colorScheme.error,
+                    isBold = true
+                )
+                if (comparison.pendingLentCents > 0L) {
+                    ComparisonBreakdownRow(
+                        label = "Cash in hand + Pending lent",
+                        value = Formatters.formatTk(comparison.effectiveCashWithLentCents),
+                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 ComparisonBreakdownRow(
                     label = "Earning vs. Cash in hand gap",
                     value = Formatters.formatTk(comparison.lifetimeIncomeVsCashDiffCents),
@@ -927,19 +1055,6 @@ private fun IncomeVsStoredComparisonCard(
                         semanticColors.basePay
                     }
                 )
-                if (comparison.pendingLentCents > 0L) {
-                    ComparisonBreakdownRow(
-                        label = "Lent out (to receive back)",
-                        value = Formatters.formatTk(comparison.pendingLentCents),
-                        valueColor = MaterialTheme.colorScheme.primary
-                    )
-                    ComparisonBreakdownRow(
-                        label = "Reserve cash + Pending lent",
-                        value = Formatters.formatTk(comparison.effectiveCashWithLentCents),
-                        valueColor = MaterialTheme.colorScheme.onSurface,
-                        isBold = true
-                    )
-                }
             }
         }
     }
@@ -1011,7 +1126,7 @@ private fun LentRecordCard(
         else -> {
             badgeBg = semanticColors.peachSoft
             badgeFg = MaterialTheme.colorScheme.primary
-            badgeLabel = "Pending"
+            badgeLabel = "Pending (−Stored)"
             badgeIcon = Icons.Rounded.Schedule
         }
     }
@@ -1077,7 +1192,11 @@ private fun LentRecordCard(
 
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = Formatters.formatTk(if (isReturned) record.amountCents else remainingCents),
+                        text = if (isReturned) {
+                            Formatters.formatTk(record.amountCents)
+                        } else {
+                            "−${Formatters.formatTk(remainingCents)}"
+                        },
                         style = TabularSmallStyle.copy(fontSize = 16.sp),
                         fontWeight = FontWeight.Bold,
                         color = if (isReturned) semanticColors.basePay else badgeFg
@@ -1193,7 +1312,7 @@ private fun LentRecordCard(
                         shape = RoundedCornerShape(18.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .height(36.dp)
+                            .height(38.dp)
                             .testTag("lent_got_back_${record.id}")
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1207,9 +1326,7 @@ private fun LentRecordCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
                         onClick = onEdit,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("lent_edit_${record.id}")
+                        modifier = Modifier.testTag("lent_edit_${record.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
@@ -1220,9 +1337,7 @@ private fun LentRecordCard(
                     }
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("lent_delete_${record.id}")
+                        modifier = Modifier.testTag("lent_delete_${record.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
@@ -1241,18 +1356,100 @@ private fun LentRecordCard(
 @Composable
 private fun QuickWalletActionArea(
     todayEarnedCents: Long,
+    settlementCandidates: List<SettlementWindowCandidate>,
+    isMorningSettlementWindow: Boolean,
     canDisburse: Boolean,
-    onQuickStoreVault: (Long) -> Unit,
+    onQuickStoreVault: (
+        amountCents: Long,
+        grossAmountCents: Long,
+        expenseAmountCents: Long,
+        expenseSummary: String,
+        settledForDayKey: String,
+        note: String
+    ) -> Unit,
     onOpenStoreVaultDialog: () -> Unit,
     onOpenDisburseVaultDialog: () -> Unit
 ) {
+    val semanticColors = LocalShiftPulseColors.current
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
-    var amountInput by rememberSaveable { mutableStateOf("") }
+
+    var mode by rememberSaveable { mutableStateOf(QuickStoreMode.SETTLE_DAY) }
+    var selectedCandidateId by rememberSaveable(isMorningSettlementWindow) {
+        mutableStateOf(
+            if (isMorningSettlementWindow) "yesterday_cycle" else "today"
+        )
+    }
+
+    var cashCountedInput by rememberSaveable { mutableStateOf("") }
+    var fuelExpenseInput by rememberSaveable { mutableStateOf("") }
+    var foodExpenseInput by rememberSaveable { mutableStateOf("") }
+    var otherExpenseInput by rememberSaveable { mutableStateOf("") }
+    var quickAmountInput by rememberSaveable { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
 
+    val activeCandidate = remember(settlementCandidates, selectedCandidateId) {
+        settlementCandidates.firstOrNull { it.id == selectedCandidateId }
+            ?: settlementCandidates.firstOrNull()
+    }
+
+    val parsedCash = Formatters.parseDollarsToCents(cashCountedInput)
+    val parsedFuel = Formatters.parseDollarsToCents(fuelExpenseInput) ?: 0L
+    val parsedFood = Formatters.parseDollarsToCents(foodExpenseInput) ?: 0L
+    val parsedOther = Formatters.parseDollarsToCents(otherExpenseInput) ?: 0L
+    val totalExpensesCents = parsedFuel + parsedFood + parsedOther
+    val settleNetCents = if (parsedCash != null && parsedCash > 0L) parsedCash - totalExpensesCents else null
+
+    fun buildExpenseSummary(): String {
+        val parts = buildList {
+            if (parsedFuel > 0L) add("Fuel ${Formatters.formatTk(parsedFuel)}")
+            if (parsedFood > 0L) add("Food ${Formatters.formatTk(parsedFood)}")
+            if (parsedOther > 0L) add("Other ${Formatters.formatTk(parsedOther)}")
+        }
+        return parts.joinToString(", ")
+    }
+
+    fun submitSettlement() {
+        val cashCents = parsedCash
+        if (cashCents == null || cashCents <= 0L) {
+            inputError = "Enter cash counted > TK 0"
+            return
+        }
+        if (cashCents > 100_000_000L || totalExpensesCents > 100_000_000L) {
+            inputError = "Amount exceeds limit"
+            return
+        }
+        val netCents = cashCents - totalExpensesCents
+        if (netCents <= 0L) {
+            inputError = "Net after expenses must be > TK 0"
+            return
+        }
+        val expSummary = buildExpenseSummary()
+        val dayKey = activeCandidate?.dayKey ?: ""
+        val dayNote = if (dayKey.isNotEmpty()) {
+            "Daily settlement ($dayKey)"
+        } else {
+            "Daily cash settlement"
+        }
+        inputError = null
+        cashCountedInput = ""
+        fuelExpenseInput = ""
+        foodExpenseInput = ""
+        otherExpenseInput = ""
+        focusManager.clearFocus()
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onQuickStoreVault(
+            netCents,
+            if (totalExpensesCents > 0L) cashCents else 0L,
+            totalExpensesCents,
+            expSummary,
+            dayKey,
+            dayNote
+        )
+    }
+
     fun submitQuickStore() {
-        val cents = Formatters.parseDollarsToCents(amountInput)
+        val cents = Formatters.parseDollarsToCents(quickAmountInput)
         if (cents == null || cents <= 0L) {
             inputError = "Enter an amount > TK 0"
             return
@@ -1262,78 +1459,336 @@ private fun QuickWalletActionArea(
             return
         }
         inputError = null
-        amountInput = ""
+        quickAmountInput = ""
         focusManager.clearFocus()
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onQuickStoreVault(cents)
+        onQuickStoreVault(cents, 0L, 0L, "", "", "End of day savings")
     }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedTextField(
-            value = amountInput,
-            onValueChange = {
-                amountInput = it
-                inputError = null
-            },
-            label = { Text("Store today's amount (TK)") },
-            placeholder = { Text("e.g., 950") },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Decimal,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(onDone = { submitQuickStore() }),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("vault_quick_amount_input")
-        )
+        // Mode Switcher: Settle Day (Cash - Expenses) | Quick Store
+        Surface(
+            color = semanticColors.cardElevated,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                QuickStoreMode.entries.forEach { option ->
+                    val selected = mode == option
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                        shadowElevation = if (selected) 1.dp else 0.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                mode = option
+                                inputError = null
+                            }
+                            .testTag("wallet_mode_${option.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
 
-        inputError?.let { err ->
-            Text(
-                text = err,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
+        if (mode == QuickStoreMode.SETTLE_DAY) {
+            if (settlementCandidates.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    settlementCandidates.forEach { candidate ->
+                        FilterChip(
+                            selected = activeCandidate?.id == candidate.id,
+                            onClick = {
+                                selectedCandidateId = candidate.id
+                                inputError = null
+                            },
+                            label = { Text(candidate.label) },
+                            modifier = Modifier.testTag("settle_window_${candidate.id}")
+                        )
+                    }
+                }
+
+                activeCandidate?.let { candidate ->
+                    Surface(
+                        color = if (isMorningSettlementWindow) semanticColors.peachSoft else semanticColors.cardElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WbTwilight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "${candidate.rangeDescription} (${candidate.orderCount} orders)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "App Earned: ${Formatters.formatTk(candidate.appEarningsCents)}" +
+                                            if (candidate.alreadyStoredNetCents > 0L) {
+                                                " · Already stored ${Formatters.formatTk(candidate.alreadyStoredNetCents)}"
+                                            } else "",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            if (candidate.appEarningsCents > 0L) {
+                                SuggestionChip(
+                                    onClick = {
+                                        cashCountedInput = Formatters.formatInputAmount(candidate.appEarningsCents)
+                                        inputError = null
+                                    },
+                                    label = { Text("Fill") },
+                                    modifier = Modifier.testTag("settle_fill_app_earned")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = cashCountedInput,
+                onValueChange = {
+                    cashCountedInput = it
+                    inputError = null
+                },
+                label = { Text("Cash Counted / Day Earning (TK)") },
+                placeholder = { Text("e.g., 1450") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Next
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vault_settle_cash_input")
             )
-        }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            if (todayEarnedCents > 0L) {
-                SuggestionChip(
-                    onClick = {
-                        amountInput = Formatters.formatInputAmount(todayEarnedCents)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = fuelExpenseInput,
+                    onValueChange = {
+                        fuelExpenseInput = it
                         inputError = null
                     },
-                    label = { Text("Today: ${Formatters.formatTk(todayEarnedCents)}") },
-                    modifier = Modifier.testTag("vault_fill_today_chip")
+                    label = { Text("Fuel") },
+                    placeholder = { Text("0") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_expense_fuel_input")
                 )
-            }
-            listOf(500L to "TK 500", 1000L to "TK 1,000", 1500L to "TK 1,500").forEach { (amt, label) ->
-                SuggestionChip(
-                    onClick = {
-                        amountInput = amt.toString()
+                OutlinedTextField(
+                    value = foodExpenseInput,
+                    onValueChange = {
+                        foodExpenseInput = it
                         inputError = null
                     },
-                    label = { Text(label) }
+                    label = { Text("Food") },
+                    placeholder = { Text("0") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_expense_food_input")
+                )
+                OutlinedTextField(
+                    value = otherExpenseInput,
+                    onValueChange = {
+                        otherExpenseInput = it
+                        inputError = null
+                    },
+                    label = { Text("Other") },
+                    placeholder = { Text("0") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitSettlement() }),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("vault_expense_other_input")
                 )
             }
-        }
 
-        Button(
-            onClick = { submitQuickStore() },
-            shape = RoundedCornerShape(26.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("vault_quick_store_button")
-        ) {
-            Text("Store to Reserve", fontWeight = FontWeight.Bold)
+            if (settleNetCents != null && parsedCash != null && parsedCash > 0L) {
+                Surface(
+                    color = if (settleNetCents > 0L) semanticColors.emeraldSoft else semanticColors.alertRedSoft,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cash ${Formatters.formatTk(parsedCash)} − Exp ${Formatters.formatTk(totalExpensesCents)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val appEarned = activeCandidate?.appEarningsCents ?: 0L
+                            if (appEarned > 0L) {
+                                val delta = parsedCash - appEarned
+                                Text(
+                                    text = "vs. App: ${if (delta >= 0L) "+" else ""}${Formatters.formatTk(delta)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Net ${Formatters.formatTk(settleNetCents)}",
+                            style = TabularSmallStyle,
+                            fontWeight = FontWeight.Bold,
+                            color = if (settleNetCents > 0L) semanticColors.basePay else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("vault_settle_net_preview")
+                        )
+                    }
+                }
+            }
+
+            inputError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Button(
+                onClick = { submitSettlement() },
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("vault_quick_store_button")
+            ) {
+                Text(
+                    text = if (settleNetCents != null && settleNetCents > 0L) {
+                        "Store Net ${Formatters.formatTk(settleNetCents)}"
+                    } else {
+                        "Store Net Settlement"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else {
+            OutlinedTextField(
+                value = quickAmountInput,
+                onValueChange = {
+                    quickAmountInput = it
+                    inputError = null
+                },
+                label = { Text("Store amount (TK)") },
+                placeholder = { Text("e.g., 950") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { submitQuickStore() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vault_quick_amount_input")
+            )
+
+            inputError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (todayEarnedCents > 0L) {
+                    SuggestionChip(
+                        onClick = {
+                            quickAmountInput = Formatters.formatInputAmount(todayEarnedCents)
+                            inputError = null
+                        },
+                        label = { Text("Today: ${Formatters.formatTk(todayEarnedCents)}") },
+                        modifier = Modifier.testTag("vault_fill_today_chip")
+                    )
+                }
+                listOf(500L to "TK 500", 1000L to "TK 1,000", 1500L to "TK 1,500").forEach { (amt, label) ->
+                    SuggestionChip(
+                        onClick = {
+                            quickAmountInput = amt.toString()
+                            inputError = null
+                        },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Button(
+                onClick = { submitQuickStore() },
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("vault_quick_store_button")
+            ) {
+                Text("Store to Reserve", fontWeight = FontWeight.Bold)
+            }
         }
 
         Row(
@@ -1345,7 +1800,7 @@ private fun QuickWalletActionArea(
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(48.dp)
                     .testTag("vault_custom_store_button")
             ) {
                 Text("Date & Note", maxLines = 1)
@@ -1354,14 +1809,14 @@ private fun QuickWalletActionArea(
                 onClick = onOpenDisburseVaultDialog,
                 enabled = canDisburse,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = LocalShiftPulseColors.current.peachSoft,
+                    containerColor = semanticColors.peachSoft,
                     contentColor = MaterialTheme.colorScheme.primary
                 ),
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(48.dp)
                     .testTag("vault_disburse_button")
             ) {
                 Icon(
@@ -1453,6 +1908,7 @@ private fun FoodiWalletStatCard(
 @Composable
 private fun ReserveTransactionCard(
     tx: VaultTransaction,
+    ledgerMeta: VaultLedgerEntryMeta?,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -1490,13 +1946,34 @@ private fun ReserveTransactionCard(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${if (isDeposit) "+" else "-"}${Formatters.formatTk(tx.amountCents)}",
-                    style = TabularSmallStyle,
-                    fontWeight = FontWeight.Bold,
-                    color = accent
-                )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${if (isDeposit) "+" else "-"}${Formatters.formatTk(tx.amountCents)}",
+                        style = TabularSmallStyle,
+                        fontWeight = FontWeight.Bold,
+                        color = accent
+                    )
+                    if (isDeposit && tx.settledForDayKey.isNotBlank()) {
+                        Surface(
+                            color = semanticColors.emeraldSoft,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "For ${tx.settledForDayKey}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semanticColors.basePay,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = tx.note.ifBlank { if (isDeposit) "End of day savings" else "Reserve disbursement" },
                     style = MaterialTheme.typography.bodyMedium,
@@ -1504,6 +1981,35 @@ private fun ReserveTransactionCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (tx.hasExpenseBreakdown()) {
+                    val grossCents = if (tx.grossAmountCents > 0L) tx.grossAmountCents else tx.amountCents + tx.expenseAmountCents
+                    val expDetail = if (tx.expenseSummary.isNotBlank()) " (${tx.expenseSummary})" else ""
+                    Text(
+                        text = "Cash ${Formatters.formatTk(grossCents)} − Exp ${Formatters.formatTk(tx.expenseAmountCents)}$expDetail",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (ledgerMeta != null) {
+                    val traceText = if (isDeposit) {
+                        val base = "Reserve after: ${Formatters.formatTk(ledgerMeta.reserveAfterCents)}"
+                        if (ledgerMeta.pendingLentAtTimeCents > 0L) {
+                            "$base · Cash: ${Formatters.formatTk(ledgerMeta.cashAvailableAfterCents)}"
+                        } else {
+                            base
+                        }
+                    } else {
+                        "From before: ${Formatters.formatTk(ledgerMeta.reserveBeforeCents)} − ${Formatters.formatTk(tx.amountCents)} = ${Formatters.formatTk(ledgerMeta.reserveAfterCents)} left"
+                    }
+                    Text(
+                        text = traceText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDeposit) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text(
                     text = Formatters.formatDateTime(tx.occurredAtMillis),
                     style = MaterialTheme.typography.labelSmall,
@@ -1512,9 +2018,7 @@ private fun ReserveTransactionCard(
             }
             IconButton(
                 onClick = onEdit,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("vault_edit_${tx.id}")
+                modifier = Modifier.testTag("vault_edit_${tx.id}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Edit,
@@ -1525,9 +2029,7 @@ private fun ReserveTransactionCard(
             }
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("vault_delete_${tx.id}")
+                modifier = Modifier.testTag("vault_delete_${tx.id}")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,

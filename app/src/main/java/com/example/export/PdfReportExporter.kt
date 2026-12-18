@@ -448,21 +448,32 @@ object PdfReportExporter {
                     drawTableHeader(headers, cols, rightAlign)
                 }
                 val isDep = tx.isDepositEntry()
+                val baseNote = tx.note.ifBlank { if (isDep) "Daily reserve" else "Disbursement" }
+                val noteWithExp = if (tx.hasExpenseBreakdown()) {
+                    "$baseNote (Exp ${Formatters.formatCents(tx.expenseAmountCents)})"
+                } else {
+                    baseNote
+                }
                 val values = listOf(
                     Formatters.formatDateTime(tx.occurredAtMillis),
                     if (isDep) "Stored" else "Disbursed",
-                    tx.note.ifBlank { if (isDep) "Daily reserve" else "Disbursement" },
+                    noteWithExp,
                     "${if (isDep) "+" else "-"}${Formatters.formatCents(tx.amountCents)}"
                 )
                 drawTableRow(values, cols, rightAlign, isZebra = index % 2 == 1, highlightColIndex = 3)
             }
 
             ensureSpace(22f)
+            val footerRightLabel = if (vault.pendingLentCents > 0L) {
+                "Net (-${Formatters.formatCents(vault.pendingLentCents)} lent)"
+            } else {
+                "Available Cash"
+            }
             drawTableTotalRow(
                 listOf(
                     "Stored ${Formatters.formatCents(vault.totalStoredCents)}",
                     "Out ${Formatters.formatCents(vault.totalDisbursedCents)}",
-                    "Available Balance",
+                    footerRightLabel,
                     Formatters.formatCents(vault.currentBalanceCents)
                 ),
                 cols,

@@ -16,6 +16,7 @@ import com.example.model.LentRecord
 import com.example.model.LentSummary
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
+import com.example.model.SettlementWindowCandidate
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.model.TimeFilterPreset
@@ -57,6 +58,8 @@ data class ShiftPulseDashboardData(
     val vaultSummary: VaultSummary,
     val lentSummary: LentSummary,
     val incomeVsStored: IncomeVsStoredComparison,
+    val settlementCandidates: List<SettlementWindowCandidate>,
+    val isMorningSettlementWindow: Boolean,
     val todayEarnedCents: Long,
     val lastEndedShiftSummary: ShiftSummary?
 )
@@ -192,7 +195,8 @@ class ShiftPulseViewModel(
         val vaultSummary = MetricsCalculator.computeVaultSummary(
             transactions = vaultTransactions,
             filter = filter,
-            nowMillis = now
+            nowMillis = now,
+            lentRecords = lentRecords
         )
 
         val lentSummary = MetricsCalculator.computeLentSummary(
@@ -206,6 +210,13 @@ class ShiftPulseViewModel(
             vaultSummary = vaultSummary,
             lentSummary = lentSummary,
             filter = filter,
+            nowMillis = now
+        )
+
+        val settlementCandidates = MetricsCalculator.computeSettlementCandidates(
+            orders = core.orders,
+            quests = core.quests,
+            vaultTransactions = vaultTransactions,
             nowMillis = now
         )
 
@@ -237,6 +248,8 @@ class ShiftPulseViewModel(
                 vaultSummary = vaultSummary,
                 lentSummary = lentSummary,
                 incomeVsStored = incomeVsStored,
+                settlementCandidates = settlementCandidates,
+                isMorningSettlementWindow = MetricsCalculator.isMorningSettlementHours(now),
                 todayEarnedCents = core.todayEarnedCents,
                 lastEndedShiftSummary = core.lastEndedShiftSummary
             )
@@ -515,15 +528,30 @@ class ShiftPulseViewModel(
     fun storeVaultAmount(
         amountCents: Long,
         occurredAtMillis: Long,
-        note: String
+        note: String,
+        grossAmountCents: Long = 0L,
+        expenseAmountCents: Long = 0L,
+        expenseSummary: String = "",
+        settledForDayKey: String = ""
     ) {
-        val cleanNote = note.trim().ifEmpty { "End of day savings" }
-        runMutation(successMsg = "Stored ${Formatters.formatCents(amountCents)} in reserve") {
+        val cleanNote = note.trim().ifEmpty {
+            if (expenseAmountCents > 0L) "Daily cash settlement" else "End of day savings"
+        }
+        val msg = if (expenseAmountCents > 0L) {
+            "Stored ${Formatters.formatTk(amountCents)} (after ${Formatters.formatTk(expenseAmountCents)} expenses)"
+        } else {
+            "Stored ${Formatters.formatTk(amountCents)} in reserve"
+        }
+        runMutation(successMsg = msg) {
             repository.addVaultTransaction(
                 type = VaultTransaction.TYPE_DEPOSIT,
                 amountCents = amountCents,
                 occurredAtMillis = occurredAtMillis,
-                note = cleanNote
+                note = cleanNote,
+                grossAmountCents = grossAmountCents,
+                expenseAmountCents = expenseAmountCents,
+                expenseSummary = expenseSummary,
+                settledForDayKey = settledForDayKey
             )
         }
     }
@@ -534,7 +562,7 @@ class ShiftPulseViewModel(
         note: String
     ) {
         val cleanNote = note.trim().ifEmpty { "Reserve disbursement" }
-        runMutation(successMsg = "Disbursed ${Formatters.formatCents(amountCents)} from reserve") {
+        runMutation(successMsg = "Disbursed ${Formatters.formatTk(amountCents)} from reserve") {
             repository.addVaultTransaction(
                 type = VaultTransaction.TYPE_DISBURSEMENT,
                 amountCents = amountCents,
@@ -549,7 +577,11 @@ class ShiftPulseViewModel(
         type: String,
         amountCents: Long,
         occurredAtMillis: Long,
-        note: String
+        note: String,
+        grossAmountCents: Long = 0L,
+        expenseAmountCents: Long = 0L,
+        expenseSummary: String = "",
+        settledForDayKey: String = ""
     ) {
         val label = if (type == VaultTransaction.TYPE_DEPOSIT) "Stored entry" else "Disbursement"
         runMutation(successMsg = "$label updated") {
@@ -558,7 +590,11 @@ class ShiftPulseViewModel(
                 type = type,
                 amountCents = amountCents,
                 occurredAtMillis = occurredAtMillis,
-                note = note
+                note = note,
+                grossAmountCents = grossAmountCents,
+                expenseAmountCents = expenseAmountCents,
+                expenseSummary = expenseSummary,
+                settledForDayKey = settledForDayKey
             )
         }
     }

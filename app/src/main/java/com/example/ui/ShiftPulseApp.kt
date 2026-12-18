@@ -953,11 +953,15 @@ private fun AuthenticatedShiftPulseShell(
                                 ROUTE_RESERVE -> {
                                     ReserveScreen(
                                         data = data,
-                                        onQuickStoreVault = { amountCents ->
+                                        onQuickStoreVault = { amountCents, grossAmountCents, expenseAmountCents, expenseSummary, settledForDayKey, note ->
                                             viewModel.storeVaultAmount(
                                                 amountCents = amountCents,
                                                 occurredAtMillis = System.currentTimeMillis(),
-                                                note = "End of day savings"
+                                                note = note,
+                                                grossAmountCents = grossAmountCents,
+                                                expenseAmountCents = expenseAmountCents,
+                                                expenseSummary = expenseSummary,
+                                                settledForDayKey = settledForDayKey
                                             )
                                         },
                                         onOpenStoreVaultDialog = {
@@ -1276,13 +1280,15 @@ private fun AuthenticatedShiftPulseShell(
                         if (showStoreOrEditVaultDialog) {
                             StoreOrEditVaultDialog(
                                 editingTransaction = editingVaultTransaction,
-                                availableBalanceCents = data.vaultSummary.currentBalanceCents,
+                                allTransactions = data.vaultSummary.transactions,
+                                lentRecords = data.lentSummary.records,
+                                settlementCandidates = data.settlementCandidates,
                                 todayEarnedCents = data.todayEarnedCents,
                                 onDismiss = {
                                     showStoreOrEditVaultDialog = false
                                     editingVaultTransaction = null
                                 },
-                                onConfirm = { type, amountCents, occurredAtMillis, note ->
+                                onConfirm = { type, amountCents, occurredAtMillis, note, grossAmountCents, expenseAmountCents, expenseSummary, settledForDayKey ->
                                     val existing = editingVaultTransaction
                                     showStoreOrEditVaultDialog = false
                                     editingVaultTransaction = null
@@ -1292,13 +1298,21 @@ private fun AuthenticatedShiftPulseShell(
                                             type = type,
                                             amountCents = amountCents,
                                             occurredAtMillis = occurredAtMillis,
-                                            note = note
+                                            note = note,
+                                            grossAmountCents = grossAmountCents,
+                                            expenseAmountCents = expenseAmountCents,
+                                            expenseSummary = expenseSummary,
+                                            settledForDayKey = settledForDayKey
                                         )
                                     } else if (type == VaultTransaction.TYPE_DEPOSIT) {
                                         viewModel.storeVaultAmount(
                                             amountCents = amountCents,
                                             occurredAtMillis = occurredAtMillis,
-                                            note = note
+                                            note = note,
+                                            grossAmountCents = grossAmountCents,
+                                            expenseAmountCents = expenseAmountCents,
+                                            expenseSummary = expenseSummary,
+                                            settledForDayKey = settledForDayKey
                                         )
                                     } else {
                                         viewModel.disburseVaultAmount(
@@ -1313,7 +1327,8 @@ private fun AuthenticatedShiftPulseShell(
 
                         if (showDisburseVaultDialog) {
                             DisburseVaultDialog(
-                                availableBalanceCents = data.vaultSummary.currentBalanceCents,
+                                allTransactions = data.vaultSummary.transactions,
+                                lentRecords = data.lentSummary.records,
                                 onDismiss = { showDisburseVaultDialog = false },
                                 onConfirm = { amountCents, occurredAtMillis, note ->
                                     showDisburseVaultDialog = false
