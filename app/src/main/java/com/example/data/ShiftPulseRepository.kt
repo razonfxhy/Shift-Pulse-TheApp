@@ -8,6 +8,8 @@ import com.example.model.DeliveryPlatform
 import com.example.model.FoodiDailyQuestSpec
 import com.example.model.LentRecord
 import com.example.model.QuestBonus
+import com.example.model.ShiftCashLog
+import com.example.model.ShiftExpense
 import com.example.model.ShiftRecord
 import com.example.model.VaultTransaction
 import com.google.firebase.Firebase
@@ -246,7 +248,8 @@ class ShiftPulseRepository(
     suspend fun startShift(
         platform: String,
         startedAtMillis: Long,
-        notes: String
+        notes: String,
+        openingCashCents: Long = 0L
     ): Result<String> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts"
         return try {
@@ -254,15 +257,21 @@ class ShiftPulseRepository(
             val cleanPlatform = platform.trim().take(40).ifEmpty { DeliveryPlatform.FOODI.displayName }
             val cleanNotes = notes.trim().take(200)
             require(startedAtMillis in 1L..4102444800000L) { "Invalid shift start time" }
+            val safeOpening = openingCashCents.coerceIn(0L, 100_000_000L)
 
             val docRef = db.collection("users").document(uid).collection("shifts").document()
             docPath = docRef.path
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "platform" to cleanPlatform,
                 "startedAtMillis" to startedAtMillis,
                 "status" to ShiftRecord.STATUS_ACTIVE,
                 "notes" to cleanNotes,
+                "openingCashCents" to safeOpening,
+                "codCollectedCents" to 0L,
+                "instantCashCents" to 0L,
+                "codDepositedCents" to 0L,
+                "totalExpensesCents" to 0L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -280,7 +289,8 @@ class ShiftPulseRepository(
         platform: String,
         startedAtMillis: Long,
         endedAtMillis: Long,
-        notes: String
+        notes: String,
+        openingCashCents: Long = 0L
     ): Result<String> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts"
         return try {
@@ -289,16 +299,18 @@ class ShiftPulseRepository(
             val cleanNotes = notes.trim().take(200)
             require(startedAtMillis in 1L..4102444800000L) { "Invalid shift start time" }
             require(endedAtMillis in startedAtMillis..4102444800000L) { "End time must be after start time" }
+            val safeOpening = openingCashCents.coerceIn(0L, 100_000_000L)
 
             val docRef = db.collection("users").document(uid).collection("shifts").document()
             docPath = docRef.path
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "platform" to cleanPlatform,
                 "startedAtMillis" to startedAtMillis,
                 "endedAtMillis" to endedAtMillis,
                 "status" to ShiftRecord.STATUS_COMPLETED,
                 "notes" to cleanNotes,
+                "openingCashCents" to safeOpening,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -318,7 +330,8 @@ class ShiftPulseRepository(
         startedAtMillis: Long,
         endedAtMillis: Long?,
         status: String,
-        notes: String
+        notes: String,
+        openingCashCents: Long? = null
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {
@@ -334,6 +347,9 @@ class ShiftPulseRepository(
                 "notes" to cleanNotes,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (openingCashCents != null) {
+                updates["openingCashCents"] = openingCashCents.coerceIn(0L, 100_000_000L)
+            }
             if (status == ShiftRecord.STATUS_COMPLETED) {
                 val safeEnd = (endedAtMillis ?: startedAtMillis).coerceAtLeast(startedAtMillis)
                 updates["status"] = ShiftRecord.STATUS_COMPLETED
@@ -356,7 +372,13 @@ class ShiftPulseRepository(
         shiftId: String,
         startedAtMillis: Long,
         endedAtMillis: Long,
-        notes: String
+        notes: String,
+        totalExpensesCents: Long = 0L,
+        codDepositedCents: Long = 0L,
+        netTakeHomeProfitCents: Long = 0L,
+        actualCashInHandCents: Long? = null,
+        cashVarianceCents: Long? = null,
+        cashVarianceStatus: String = ""
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {
@@ -366,14 +388,31 @@ class ShiftPulseRepository(
             val cleanNotes = notes.trim().take(200)
             val docRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
             docPath = docRef.path
-            docRef.update(
-                mapOf(
-                    "endedAtMillis" to safeEnd,
-                    "status" to ShiftRecord.STATUS_COMPLETED,
-                    "notes" to cleanNotes,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val updates = mutableMapOf<String, Any>(
+                "endedAtMillis" to safeEnd,
+                "status" to ShiftRecord.STATUS_COMPLETED,
+                "notes" to cleanNotes,
+                "totalExpensesCents" to totalExpensesCents.coerceIn(0L, 100_000_000L),
+                "codDepositedCents" to codDepositedCents.coerceIn(0L, 100_000_000L),
+                "netTakeHomeProfitCents" to netTakeHomeProfitCents.coerceIn(-100_000_000L, 100_000_000L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (actualCashInHandCents != null) {
+                updates["actualCashInHandCents"] = actualCashInHandCents.coerceIn(0L, 100_000_000L)
+            }
+            if (cashVarianceCents != null && cashVarianceStatus in listOf(
+                    ShiftRecord.VARIANCE_BALANCED,
+                    ShiftRecord.VARIANCE_SURPLUS,
+                    ShiftRecord.VARIANCE_SHORT
                 )
-            ).await()
+            ) {
+                updates["cashVarianceCents"] = cashVarianceCents.coerceIn(-100_000_000L, 100_000_000L)
+                updates["cashVarianceStatus"] = cashVarianceStatus
+            } else {
+                updates["cashVarianceCents"] = FieldValue.delete()
+                updates["cashVarianceStatus"] = ""
+            }
+            docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -439,12 +478,17 @@ class ShiftPulseRepository(
             val shiftRef = userDoc.collection("shifts").document(shiftId)
             docPath = shiftRef.path
 
+            val expenseDocs = shiftRef.collection("expenses").get().await().documents
+            val cashLogDocs = shiftRef.collection("cashLogs").get().await().documents
+
             val batch = db.batch()
             orderIds.forEach { orderId ->
                 if (orderId.isNotBlank()) {
                     batch.delete(userDoc.collection("orders").document(orderId))
                 }
             }
+            expenseDocs.forEach { batch.delete(it.reference) }
+            cashLogDocs.forEach { batch.delete(it.reference) }
             batch.delete(shiftRef)
             batch.commit().await()
             Result.success(Unit)
@@ -452,6 +496,278 @@ class ShiftPulseRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeShiftExpenses(userId: String, shiftId: String): Flow<List<ShiftExpense>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        require(shiftId.isNotBlank()) { "Shift ID required" }
+        val path = "users/$uid/shifts/$shiftId/expenses"
+        emitAll(
+            db.collection("users").document(uid)
+                .collection("shifts").document(shiftId)
+                .collection("expenses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ShiftExpense::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.occurredAtMillis }
+                }
+                .flowOn(Dispatchers.Default)
+                .catch { error ->
+                    logStreamErrorIfActive(error, uid, path)
+                    throw error
+                }
+        )
+    }
+
+    fun observeShiftCashLogs(userId: String, shiftId: String): Flow<List<ShiftCashLog>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        require(shiftId.isNotBlank()) { "Shift ID required" }
+        val path = "users/$uid/shifts/$shiftId/cashLogs"
+        emitAll(
+            db.collection("users").document(uid)
+                .collection("shifts").document(shiftId)
+                .collection("cashLogs")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ShiftCashLog::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.occurredAtMillis }
+                }
+                .flowOn(Dispatchers.Default)
+                .catch { error ->
+                    logStreamErrorIfActive(error, uid, path)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun addShiftExpense(
+        shiftId: String,
+        category: String,
+        amountCents: Long,
+        note: String,
+        occurredAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/expenses"
+        return try {
+            val uid = requireUserId()
+            require(shiftId.isNotBlank()) { "Shift ID required" }
+            val cleanCategory = category.trim().take(40).ifEmpty { "Misc" }
+            val cleanNote = note.trim().take(160)
+            require(amountCents in 1L..100_000_000L) { "Expense must be greater than ৳0" }
+            val safeTime = occurredAtMillis.coerceIn(1L, 4102444800000L)
+
+            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
+            val expRef = shiftRef.collection("expenses").document()
+            docPath = expRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "shiftId" to shiftId,
+                "category" to cleanCategory,
+                "amountCents" to amountCents,
+                "note" to cleanNote,
+                "occurredAtMillis" to safeTime,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.runTransaction { tx ->
+                val shiftSnap = tx.get(shiftRef)
+                val prevTotal = (shiftSnap.getLong("totalExpensesCents") ?: 0L).coerceAtLeast(0L)
+                tx.set(expRef, payload)
+                tx.update(
+                    shiftRef,
+                    mapOf(
+                        "totalExpensesCents" to (prevTotal + amountCents).coerceIn(0L, 100_000_000L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteShiftExpense(shiftId: String, expense: ShiftExpense): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/expenses/${expense.id}"
+        return try {
+            val uid = requireUserId()
+            require(shiftId.isNotBlank() && expense.id.isNotBlank()) { "Expense ID required" }
+            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
+            val expRef = shiftRef.collection("expenses").document(expense.id)
+            docPath = expRef.path
+
+            db.runTransaction { tx ->
+                val shiftSnap = tx.get(shiftRef)
+                val expSnap = tx.get(expRef)
+                if (expSnap.exists()) {
+                    val amt = (expSnap.getLong("amountCents") ?: expense.amountCents).coerceAtLeast(0L)
+                    val prevTotal = (shiftSnap.getLong("totalExpensesCents") ?: 0L).coerceAtLeast(0L)
+                    tx.delete(expRef)
+                    tx.update(
+                        shiftRef,
+                        mapOf(
+                            "totalExpensesCents" to (prevTotal - amt).coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addShiftCashLog(
+        shiftId: String,
+        type: String,
+        channel: String,
+        amountCents: Long,
+        note: String,
+        occurredAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/cashLogs"
+        return try {
+            val uid = requireUserId()
+            require(shiftId.isNotBlank()) { "Shift ID required" }
+            require(
+                type in listOf(
+                    ShiftCashLog.TYPE_COD_COLLECTED,
+                    ShiftCashLog.TYPE_INSTANT_CASH,
+                    ShiftCashLog.TYPE_COD_DEPOSIT
+                )
+            ) { "Invalid cash log type" }
+            val cleanChannel = channel.trim().take(40).ifEmpty { ShiftCashLog.CHANNEL_BKASH }
+            val cleanNote = note.trim().take(160)
+            require(amountCents in 1L..100_000_000L) { "Amount must be greater than ৳0" }
+            val safeTime = occurredAtMillis.coerceIn(1L, 4102444800000L)
+
+            val fieldName = when (type) {
+                ShiftCashLog.TYPE_COD_COLLECTED -> "codCollectedCents"
+                ShiftCashLog.TYPE_INSTANT_CASH -> "instantCashCents"
+                else -> "codDepositedCents"
+            }
+
+            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
+            val logRef = shiftRef.collection("cashLogs").document()
+            docPath = logRef.path
+
+            val payload = mapOf(
+                "userId" to uid,
+                "shiftId" to shiftId,
+                "type" to type,
+                "channel" to cleanChannel,
+                "amountCents" to amountCents,
+                "note" to cleanNote,
+                "occurredAtMillis" to safeTime,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.runTransaction { tx ->
+                val shiftSnap = tx.get(shiftRef)
+                val prevTotal = (shiftSnap.getLong(fieldName) ?: 0L).coerceAtLeast(0L)
+                tx.set(logRef, payload)
+                tx.update(
+                    shiftRef,
+                    mapOf(
+                        fieldName to (prevTotal + amountCents).coerceIn(0L, 100_000_000L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteShiftCashLog(shiftId: String, log: ShiftCashLog): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/cashLogs/${log.id}"
+        return try {
+            val uid = requireUserId()
+            require(shiftId.isNotBlank() && log.id.isNotBlank()) { "Cash log ID required" }
+            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
+            val logRef = shiftRef.collection("cashLogs").document(log.id)
+            docPath = logRef.path
+
+            db.runTransaction { tx ->
+                val shiftSnap = tx.get(shiftRef)
+                val logSnap = tx.get(logRef)
+                if (logSnap.exists()) {
+                    val existingType = logSnap.getString("type") ?: log.type
+                    val fieldName = when (existingType) {
+                        ShiftCashLog.TYPE_COD_COLLECTED -> "codCollectedCents"
+                        ShiftCashLog.TYPE_INSTANT_CASH -> "instantCashCents"
+                        else -> "codDepositedCents"
+                    }
+                    val amt = (logSnap.getLong("amountCents") ?: log.amountCents).coerceAtLeast(0L)
+                    val prevTotal = (shiftSnap.getLong(fieldName) ?: 0L).coerceAtLeast(0L)
+                    tx.delete(logRef)
+                    tx.update(
+                        shiftRef,
+                        mapOf(
+                            fieldName to (prevTotal - amt).coerceAtLeast(0L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveShiftPocketCheck(
+        shiftId: String,
+        actualCashInHandCents: Long,
+        expectedCashInHandCents: Long,
+        netTakeHomeProfitCents: Long
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
+        return try {
+            val uid = requireUserId()
+            require(shiftId.isNotBlank()) { "Shift ID required" }
+            val safeActual = actualCashInHandCents.coerceIn(0L, 100_000_000L)
+            val variance = (safeActual - expectedCashInHandCents).coerceIn(-100_000_000L, 100_000_000L)
+            val status = ShiftRecord.varianceStatusFor(variance)
+            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
+            docPath = shiftRef.path
+            shiftRef.update(
+                mapOf(
+                    "actualCashInHandCents" to safeActual,
+                    "cashVarianceCents" to variance,
+                    "cashVarianceStatus" to status,
+                    "netTakeHomeProfitCents" to netTakeHomeProfitCents.coerceIn(-100_000_000L, 100_000_000L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

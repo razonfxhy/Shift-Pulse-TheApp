@@ -725,5 +725,141 @@ class ShiftPulseMetricsTest {
         assertNotNull(found)
         assertEquals("s_latest", found?.shift?.id)
     }
-}
 
+    @Test
+    fun `formatTakaInt and formatSignedTakaInt produce clean integer Taka strings without decimals`() {
+        assertEquals("৳0", Formatters.formatTakaInt(0L))
+        assertEquals("৳450", Formatters.formatTakaInt(45000L))
+        assertEquals("৳1,251", Formatters.formatTakaInt(125075L))
+        assertEquals("-৳200", Formatters.formatTakaInt(-20000L))
+
+        assertEquals("৳0", Formatters.formatSignedTakaInt(0L))
+        assertEquals("+৳150", Formatters.formatSignedTakaInt(15000L))
+        assertEquals("-৳75", Formatters.formatSignedTakaInt(-7500L))
+        assertEquals("500", Formatters.formatInputInt(50000L))
+        assertEquals("0", Formatters.formatInputInt(0L))
+    }
+
+    @Test
+    fun `computeShiftReconciliation calculates expected cash, COD liability, net take-home profit, and variance statuses`() {
+        val now = 1_765_500_000_000L
+        val shift = ShiftRecord(
+            id = "s_recon",
+            userId = "u1",
+            platform = "Foodi",
+            startedAtMillis = now - 3 * 3_600_000L,
+            status = ShiftRecord.STATUS_ACTIVE,
+            openingCashCents = 50_000L,     // ৳500
+            codCollectedCents = 180_000L,   // ৳1,800
+            instantCashCents = 20_000L,     // ৳200
+            codDepositedCents = 100_000L,   // ৳1,000
+            totalExpensesCents = 15_000L    // ৳150
+        )
+        val orders = listOf(
+            DeliveryOrder(
+                id = "o1",
+                shiftId = "s_recon",
+                platform = "Foodi",
+                basePayCents = 60_000L,
+                tipCents = 10_000L,
+                completedAtMillis = now - 2 * 3_600_000L
+            ),
+            DeliveryOrder(
+                id = "o2",
+                shiftId = "s_recon",
+                platform = "Foodi",
+                basePayCents = 40_000L,
+                tipCents = 0L,
+                completedAtMillis = now - 3_600_000L
+            )
+        )
+        val summary = com.example.model.ShiftSummary(
+            shift = shift,
+            orders = orders,
+            totalBasePayCents = 100_000L,
+            totalTipCents = 10_000L,
+            questBonusCents = 20_000L
+        )
+        // Expected cash = (500 + 1800 + 200) - (150 + 1000) = 2500 - 1150 = ৳1,350 (135_000)
+        // COD liability = 1800 - 1000 = ৳800 (80_000)
+        // App earnings = 600 + 100 + 400 + 200 quest = ৳1,300 (130_000)
+        // Net take-home = 1300 - 150 = ৳1,150 (115_000)
+
+        val balanced = MetricsCalculator.computeShiftReconciliation(
+            summary = summary,
+            expenses = emptyList(),
+            cashLogs = emptyList(),
+            totalSpentTodayCents = 15_000L,
+            actualCashInHandCents = 135_000L
+        )
+        assertEquals(135_000L, balanced.expectedCashInHandCents)
+        assertEquals(80_000L, balanced.codLiabilityCents)
+        assertEquals(130_000L, balanced.appEarningsCents)
+        assertEquals(115_000L, balanced.netTakeHomeProfitCents)
+        assertEquals(0L, balanced.varianceCents)
+        assertEquals(ShiftRecord.VARIANCE_BALANCED, balanced.varianceStatus)
+
+        val surplus = MetricsCalculator.computeShiftReconciliation(
+            summary = summary,
+            expenses = emptyList(),
+            cashLogs = emptyList(),
+            totalSpentTodayCents = 15_000L,
+            actualCashInHandCents = 140_000L
+        )
+        assertEquals(5_000L, surplus.varianceCents)
+        assertEquals(ShiftRecord.VARIANCE_SURPLUS, surplus.varianceStatus)
+
+        val short = MetricsCalculator.computeShiftReconciliation(
+            summary = summary,
+            expenses = emptyList(),
+            cashLogs = emptyList(),
+            totalSpentTodayCents = 15_000L,
+            actualCashInHandCents = 125_000L
+        )
+        assertEquals(-10_000L, short.varianceCents)
+        assertEquals(ShiftRecord.VARIANCE_SHORT, short.varianceStatus)
+    }
+
+    @Test
+    fun `computeTotalSpentTodayCents sums today shifts and active expenses without yesterday leakage`() {
+        val cal = Calendar.getInstance()
+        cal.set(2026, Calendar.DECEMBER, 15, 22, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val todayMs = cal.timeInMillis
+        val yesterdayMs = todayMs - 86_400_000L
+
+        val shiftToday = ShiftRecord(
+            id = "s_today",
+            startedAtMillis = todayMs - 3_600_000L,
+            status = ShiftRecord.STATUS_ACTIVE,
+            totalExpensesCents = 5_000L
+        )
+        val earlierShiftToday = ShiftRecord(
+            id = "s_earlier_today",
+            startedAtMillis = todayMs - 6 * 3_600_000L,
+            endedAtMillis = todayMs - 4 * 3_600_000L,
+            status = ShiftRecord.STATUS_COMPLETED,
+            totalExpensesCents = 4_000L
+        )
+        val shiftYesterday = ShiftRecord(
+            id = "s_yest",
+            startedAtMillis = yesterdayMs - 3_600_000L,
+            endedAtMillis = yesterdayMs,
+            status = ShiftRecord.STATUS_COMPLETED,
+            totalExpensesCents = 25_000L
+        )
+        val expenses = listOf(
+            com.example.model.ShiftExpense(id = "e1", shiftId = "s_today", amountCents = 2_000L, category = "Tea", occurredAtMillis = todayMs - 1_200_000L),
+            com.example.model.ShiftExpense(id = "e2", shiftId = "s_today", amountCents = 5_000L, category = "Snack", occurredAtMillis = todayMs - 600_000L)
+        )
+
+        val total = MetricsCalculator.computeTotalSpentTodayCents(
+            shifts = listOf(shiftToday, earlierShiftToday, shiftYesterday),
+            activeShiftId = "s_today",
+            activeShiftExpenses = expenses,
+            nowMillis = todayMs
+        )
+        // earlierShiftToday (4000) + max(activeList 7000, shiftToday.totalExpensesCents 5000) = 11000; yesterday (25000) excluded
+        assertEquals(11_000L, total)
+    }
+}

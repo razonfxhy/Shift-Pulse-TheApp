@@ -30,6 +30,43 @@
           "type": "string",
           "description": "Optional notes for the shift"
         },
+        "openingCashCents": {
+          "type": "integer",
+          "description": "Optional opening personal cash in paisa (1/100 BDT)"
+        },
+        "codCollectedCents": {
+          "type": "integer",
+          "description": "Optional COD cash collected from customers during this shift in paisa"
+        },
+        "instantCashCents": {
+          "type": "integer",
+          "description": "Optional instant cash earnings received during this shift in paisa"
+        },
+        "codDepositedCents": {
+          "type": "integer",
+          "description": "Optional COD cash deposited to Foodi via bKash/Nagad/Hub in paisa"
+        },
+        "totalExpensesCents": {
+          "type": "integer",
+          "description": "Optional total pocket expenses logged during this shift in paisa"
+        },
+        "actualCashInHandCents": {
+          "type": "integer",
+          "description": "Optional actual cash counted in pocket during check or end of shift in paisa"
+        },
+        "netTakeHomeProfitCents": {
+          "type": "integer",
+          "description": "Optional net take-home profit (App Earnings - Total Expenses) saved at end of shift in paisa"
+        },
+        "cashVarianceCents": {
+          "type": "integer",
+          "description": "Optional final cash variance (Actual - Expected) in paisa"
+        },
+        "cashVarianceStatus": {
+          "type": "string",
+          "enum": ["", "balanced", "surplus", "short"],
+          "description": "Optional final cash variance status"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -284,12 +321,53 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ShiftExpense": {
+      "title": "ShiftExpense",
+      "description": "A timestamped personal expense leak recorded under a specific shift.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated owner UID" },
+        "shiftId": { "type": "string", "description": "Parent ShiftRecord document ID" },
+        "category": { "type": "string", "description": "Expense category (Tea, Snack, Drink, Smoke, Charging/Data, Misc)" },
+        "amountCents": { "type": "integer", "description": "Amount spent in paisa (1/100 BDT)" },
+        "note": { "type": "string", "description": "Optional expense note" },
+        "occurredAtMillis": { "type": "integer", "description": "Expense timestamp in epoch milliseconds" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "shiftId", "category", "amountCents", "note", "occurredAtMillis", "createdAt", "updatedAt"]
+    },
+    "ShiftCashLog": {
+      "title": "ShiftCashLog",
+      "description": "A timestamped COD collection, instant cash earning, or bKash/Nagad COD deposit entry under a shift.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated owner UID" },
+        "shiftId": { "type": "string", "description": "Parent ShiftRecord document ID" },
+        "type": { "type": "string", "enum": ["cod_collected", "instant_cash", "cod_deposit"] },
+        "channel": { "type": "string", "description": "Payment channel (bKash, Nagad, Cash/Hub, Customer)" },
+        "amountCents": { "type": "integer", "description": "Amount in paisa (1/100 BDT)" },
+        "note": { "type": "string", "description": "Optional note" },
+        "occurredAtMillis": { "type": "integer", "description": "Entry timestamp in epoch milliseconds" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "shiftId", "type", "channel", "amountCents", "note", "occurredAtMillis", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}/shifts/{shiftId}": {
       "schema": { "$ref": "#/entities/ShiftRecord" },
       "description": "User-owned delivery shifts"
+    },
+    "/users/{userId}/shifts/{shiftId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ShiftExpense" },
+      "description": "User-owned timestamped expenses logged within a shift"
+    },
+    "/users/{userId}/shifts/{shiftId}/cashLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ShiftCashLog" },
+      "description": "User-owned COD collections, instant cash, and bKash/Nagad COD deposits within a shift"
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/DeliveryOrder" },

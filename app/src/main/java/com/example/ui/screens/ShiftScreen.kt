@@ -60,8 +60,11 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.DeliveryOrder
 import com.example.model.Formatters
+import com.example.model.ShiftCashLog
+import com.example.model.ShiftExpense
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
+import com.example.ui.components.ActiveShiftCashReconciliationCard
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
 import com.example.ui.components.KpiTile
@@ -85,6 +88,12 @@ fun ShiftScreen(
     onAddOrderClick: (defaultShiftId: String?) -> Unit,
     onEditOrderClick: (DeliveryOrder) -> Unit,
     onDeleteOrderClick: (DeliveryOrder) -> Unit,
+    onOpenExpenseSheet: () -> Unit,
+    onOpenDepositSheet: () -> Unit,
+    onActualCashDraftChange: (shiftId: String, amountCents: Long?) -> Unit,
+    onSavePocketCheck: (shiftId: String, actualCashCents: Long, expectedCashCents: Long, netProfitCents: Long) -> Unit,
+    onDeleteExpense: (shiftId: String, expense: ShiftExpense) -> Unit,
+    onDeleteCashLog: (shiftId: String, log: ShiftCashLog) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semanticColors = LocalShiftPulseColors.current
@@ -128,6 +137,39 @@ fun ShiftScreen(
                         onLogOrder = { onAddOrderClick(data.shifts.firstOrNull()?.id) },
                         onRecallLastEndedShift = onRecallLastEndedShift
                     )
+                }
+            }
+
+            if (activeSummary != null && data.activeShiftReconciliation != null) {
+                val rec = data.activeShiftReconciliation
+                item(key = "cash_reconciliation_card", contentType = "reconciliation_card") {
+                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+                        ActiveShiftCashReconciliationCard(
+                            reconciliation = rec,
+                            expenses = data.activeShiftExpenses,
+                            cashLogs = data.activeShiftCashLogs,
+                            actualCashDraftCents = data.actualCashDraftCents,
+                            onOpenExpenseSheet = onOpenExpenseSheet,
+                            onOpenDepositSheet = onOpenDepositSheet,
+                            onActualCashDraftChange = { amt ->
+                                onActualCashDraftChange(activeSummary.shift.id, amt)
+                            },
+                            onSavePocketCheck = { actualCents ->
+                                onSavePocketCheck(
+                                    activeSummary.shift.id,
+                                    actualCents,
+                                    rec.expectedCashInHandCents,
+                                    rec.netTakeHomeProfitCents
+                                )
+                            },
+                            onDeleteExpense = { exp ->
+                                onDeleteExpense(activeSummary.shift.id, exp)
+                            },
+                            onDeleteCashLog = { log ->
+                                onDeleteCashLog(activeSummary.shift.id, log)
+                            }
+                        )
+                    }
                 }
             }
 

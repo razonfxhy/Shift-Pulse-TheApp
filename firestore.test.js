@@ -560,3 +560,133 @@ test("LentRecords: owner create, partial repayment, mark returned, cross-user is
   );
 });
 
+test("Shift Cash Reconciliation: expenses, cashLogs, summary fields, bounds, and cross-user isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const created = new Date(Date.now() - 10000);
+  const startMs = Date.now() - 3600000;
+
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts`).doc("shift_cash_1").set({
+      userId: ALICE_UID,
+      platform: "Foodi",
+      startedAtMillis: startMs,
+      status: "active",
+      notes: "Night shift",
+      openingCashCents: 50000,
+      codCollectedCents: 0,
+      instantCashCents: 0,
+      codDepositedCents: 0,
+      totalExpensesCents: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid expense subcollection entry
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).doc("exp_1").set({
+      userId: ALICE_UID,
+      shiftId: "shift_cash_1",
+      category: "Tea",
+      amountCents: 2000,
+      note: "Tong stall break",
+      occurredAtMillis: Date.now() - 1800000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid COD deposit via bKash
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/cashLogs`).doc("log_1").set({
+      userId: ALICE_UID,
+      shiftId: "shift_cash_1",
+      type: "cod_deposit",
+      channel: "bKash",
+      amountCents: 100000,
+      note: "Paid Foodi COD",
+      occurredAtMillis: Date.now() - 900000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Update shift end-of-shift receipt summary
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts`).doc("shift_cash_1").update({
+      status: "completed",
+      endedAtMillis: Date.now() - 1000,
+      totalExpensesCents: 2000,
+      codCollectedCents: 150000,
+      codDepositedCents: 100000,
+      actualCashInHandCents: 98000,
+      netTakeHomeProfitCents: 45000,
+      cashVarianceCents: 0,
+      cashVarianceStatus: "balanced",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject cross-user & unauthenticated access to expenses / cashLogs
+  await assertFails(unauthDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/cashLogs`).get());
+  await assertFails(bobDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).doc("exp_1").delete());
+
+  // Reject negative/zero amount, invalid type, invalid status, and mismatched shiftId
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).doc("exp_bad").set({
+      userId: ALICE_UID,
+      shiftId: "shift_cash_1",
+      category: "Tea",
+      amountCents: 0,
+      note: "",
+      occurredAtMillis: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).doc("exp_mismatch").set({
+      userId: ALICE_UID,
+      shiftId: "other_shift",
+      category: "Tea",
+      amountCents: 2000,
+      note: "",
+      occurredAtMillis: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/cashLogs`).doc("log_bad_type").set({
+      userId: ALICE_UID,
+      shiftId: "shift_cash_1",
+      type: "unknown_type",
+      channel: "bKash",
+      amountCents: 5000,
+      note: "",
+      occurredAtMillis: Date.now() - 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection(`users/${ALICE_UID}/shifts`).doc("shift_cash_1").update({
+      cashVarianceStatus: "bogus",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Clean deletes succeed for owner
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/expenses`).doc("exp_1").delete()
+  );
+  await assertSucceeds(
+    aliceDb.collection(`users/${ALICE_UID}/shifts/shift_cash_1/cashLogs`).doc("log_1").delete()
+  );
+});
+
+

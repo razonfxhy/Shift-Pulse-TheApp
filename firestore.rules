@@ -47,6 +47,62 @@ service cloud.firestore {
              ) &&
              data.notes is string &&
              data.notes.size() <= 200 &&
+             (!('openingCashCents' in data) || (data.openingCashCents is int && data.openingCashCents >= 0 && data.openingCashCents <= 100000000)) &&
+             (!('codCollectedCents' in data) || (data.codCollectedCents is int && data.codCollectedCents >= 0 && data.codCollectedCents <= 100000000)) &&
+             (!('instantCashCents' in data) || (data.instantCashCents is int && data.instantCashCents >= 0 && data.instantCashCents <= 100000000)) &&
+             (!('codDepositedCents' in data) || (data.codDepositedCents is int && data.codDepositedCents >= 0 && data.codDepositedCents <= 100000000)) &&
+             (!('totalExpensesCents' in data) || (data.totalExpensesCents is int && data.totalExpensesCents >= 0 && data.totalExpensesCents <= 100000000)) &&
+             (!('actualCashInHandCents' in data) || (data.actualCashInHandCents is int && data.actualCashInHandCents >= 0 && data.actualCashInHandCents <= 100000000)) &&
+             (!('netTakeHomeProfitCents' in data) || (data.netTakeHomeProfitCents is int && data.netTakeHomeProfitCents >= -100000000 && data.netTakeHomeProfitCents <= 100000000)) &&
+             (!('cashVarianceCents' in data) || (data.cashVarianceCents is int && data.cashVarianceCents >= -100000000 && data.cashVarianceCents <= 100000000)) &&
+             (!('cashVarianceStatus' in data) || data.cashVarianceStatus in ['', 'balanced', 'surplus', 'short']) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidShiftExpense(data, userId, shiftId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.shiftId is string &&
+             data.shiftId == shiftId &&
+             isValidId(data.shiftId) &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 40 &&
+             data.amountCents is int &&
+             data.amountCents >= 1 &&
+             data.amountCents <= 100000000 &&
+             data.note is string &&
+             data.note.size() <= 160 &&
+             data.occurredAtMillis is int &&
+             data.occurredAtMillis > 0 &&
+             data.occurredAtMillis <= 4102444800000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidShiftCashLog(data, userId, shiftId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.shiftId is string &&
+             data.shiftId == shiftId &&
+             isValidId(data.shiftId) &&
+             data.type in ['cod_collected', 'instant_cash', 'cod_deposit'] &&
+             data.channel is string &&
+             data.channel.size() >= 1 &&
+             data.channel.size() <= 40 &&
+             data.amountCents is int &&
+             data.amountCents >= 1 &&
+             data.amountCents <= 100000000 &&
+             data.note is string &&
+             data.note.size() <= 160 &&
+             data.occurredAtMillis is int &&
+             data.occurredAtMillis > 0 &&
+             data.occurredAtMillis <= 4102444800000 &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -192,7 +248,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(shiftId) &&
                          incoming().keys().hasAll(['userId', 'platform', 'startedAtMillis', 'status', 'notes', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'openingCashCents', 'codCollectedCents', 'instantCashCents', 'codDepositedCents', 'totalExpensesCents', 'actualCashInHandCents', 'netTakeHomeProfitCents', 'cashVarianceCents', 'cashVarianceStatus', 'createdAt', 'updatedAt']) &&
                          isValidShift(incoming(), userId);
 
         allow update: if isOwner(userId) &&
@@ -201,12 +257,60 @@ service cloud.firestore {
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           // Action: Edit, complete, or recall/reopen a shift live (isValidShift enforces endedAtMillis absence when active)
+                           // Action: Edit, complete, update cash reconciliation, or recall/reopen a shift live
                            (existing().status in ['active', 'completed'] &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'updatedAt']))
+                            incoming().diff(existing()).affectedKeys().hasOnly(['platform', 'startedAtMillis', 'endedAtMillis', 'status', 'notes', 'openingCashCents', 'codCollectedCents', 'instantCashCents', 'codDepositedCents', 'totalExpensesCents', 'actualCashInHandCents', 'netTakeHomeProfitCents', 'cashVarianceCents', 'cashVarianceStatus', 'updatedAt']))
                          );
 
         allow delete: if isOwner(userId) && isValidId(shiftId);
+
+        match /expenses/{expenseId} {
+          allow list: if isOwner(userId);
+          allow get: if isOwner(userId) && isValidId(expenseId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(shiftId) &&
+                           isValidId(expenseId) &&
+                           incoming().keys().hasAll(['userId', 'shiftId', 'category', 'amountCents', 'note', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'shiftId', 'category', 'amountCents', 'note', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                           isValidShiftExpense(incoming(), userId, shiftId) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/shifts/$(shiftId));
+
+          allow update: if isOwner(userId) &&
+                           isValidId(shiftId) &&
+                           isValidId(expenseId) &&
+                           isValidShiftExpense(incoming(), userId, shiftId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().shiftId == existing().shiftId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['category', 'amountCents', 'note', 'occurredAtMillis', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(shiftId) && isValidId(expenseId);
+        }
+
+        match /cashLogs/{logId} {
+          allow list: if isOwner(userId);
+          allow get: if isOwner(userId) && isValidId(logId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(shiftId) &&
+                           isValidId(logId) &&
+                           incoming().keys().hasAll(['userId', 'shiftId', 'type', 'channel', 'amountCents', 'note', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                           incoming().keys().hasOnly(['userId', 'shiftId', 'type', 'channel', 'amountCents', 'note', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                           isValidShiftCashLog(incoming(), userId, shiftId) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/shifts/$(shiftId));
+
+          allow update: if isOwner(userId) &&
+                           isValidId(shiftId) &&
+                           isValidId(logId) &&
+                           isValidShiftCashLog(incoming(), userId, shiftId) &&
+                           incoming().userId == existing().userId &&
+                           incoming().shiftId == existing().shiftId &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['type', 'channel', 'amountCents', 'note', 'occurredAtMillis', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(shiftId) && isValidId(logId);
+        }
       }
 
       match /orders/{orderId} {

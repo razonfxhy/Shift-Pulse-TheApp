@@ -17,6 +17,9 @@ import com.example.model.LentSummary
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
 import com.example.model.SettlementWindowCandidate
+import com.example.model.ShiftCashLog
+import com.example.model.ShiftExpense
+import com.example.model.ShiftReconciliationSummary
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.model.TimeFilterPreset
@@ -28,13 +31,18 @@ import com.example.model.VaultTransaction
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -61,7 +69,12 @@ data class ShiftPulseDashboardData(
     val settlementCandidates: List<SettlementWindowCandidate>,
     val isMorningSettlementWindow: Boolean,
     val todayEarnedCents: Long,
-    val lastEndedShiftSummary: ShiftSummary?
+    val lastEndedShiftSummary: ShiftSummary?,
+    val activeShiftExpenses: List<ShiftExpense> = emptyList(),
+    val activeShiftCashLogs: List<ShiftCashLog> = emptyList(),
+    val activeShiftReconciliation: ShiftReconciliationSummary? = null,
+    val totalSpentTodayCents: Long = 0L,
+    val actualCashDraftCents: Long? = null
 )
 
 private data class CoreWorkData(
@@ -92,6 +105,22 @@ class ShiftPulseViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _actualCashDraftByShiftId = MutableStateFlow<Map<String, Long?>>(emptyMap())
+
+    private data class CashAndFilterBundle(
+        val vaultTransactions: List<VaultTransaction>,
+        val lentRecords: List<LentRecord>,
+        val filter: DateTimeFilter
+    )
+
+    private val cashAndFilterFlow = combine(
+        repository.observeVaultTransactions(currentUserId),
+        repository.observeLentRecords(currentUserId),
+        _dateTimeFilter
+    ) { vault, lent, filter ->
+        CashAndFilterBundle(vault, lent, filter)
+    }
+
     private val coreWorkFlow = combine(
         repository.observeShifts(currentUserId),
         repository.observeOrders(currentUserId),
@@ -102,11 +131,13 @@ class ShiftPulseViewModel(
         val ordersByShift = orders.groupBy { it.shiftId }
         val shiftSummaries = shifts.map { shift ->
             val shiftOrders = ordersByShift[shift.id].orEmpty()
+            val shiftQuestBonus = MetricsCalculator.computeQuestBonusForShift(shift, quests, now)
             ShiftSummary(
                 shift = shift,
                 orders = shiftOrders,
                 totalBasePayCents = shiftOrders.sumOf { it.basePayCents },
-                totalTipCents = shiftOrders.sumOf { it.tipCents }
+                totalTipCents = shiftOrders.sumOf { it.tipCents },
+                questBonusCents = shiftQuestBonus
             )
         }
         val activeShift = shifts.firstOrNull { it.status == ShiftRecord.STATUS_ACTIVE }
@@ -142,12 +173,31 @@ class ShiftPulseViewModel(
         )
     }.flowOn(Dispatchers.Default)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val activeShiftSubcollectionsFlow = coreWorkFlow
+        .map { it.activeShift?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { activeId ->
+            if (activeId.isNullOrBlank()) {
+                flowOf(emptyList<ShiftExpense>() to emptyList<ShiftCashLog>())
+            } else {
+                combine(
+                    repository.observeShiftExpenses(currentUserId, activeId),
+                    repository.observeShiftCashLogs(currentUserId, activeId)
+                ) { expenses, logs -> expenses to logs }
+            }
+        }
+
     val uiState: StateFlow<UiState<ShiftPulseDashboardData>> = combine(
         coreWorkFlow,
-        repository.observeVaultTransactions(currentUserId),
-        repository.observeLentRecords(currentUserId),
-        _dateTimeFilter
-    ) { core, vaultTransactions, lentRecords, filter ->
+        cashAndFilterFlow,
+        activeShiftSubcollectionsFlow,
+        _actualCashDraftByShiftId
+    ) { core, bundle, activeSub, draftMap ->
+        val vaultTransactions = bundle.vaultTransactions
+        val lentRecords = bundle.lentRecords
+        val filter = bundle.filter
+        val (activeExpenses, activeCashLogs) = activeSub
         val now = System.currentTimeMillis()
         val filteredMetrics = MetricsCalculator.computeFilteredMetrics(
             shifts = core.shifts,
@@ -175,7 +225,8 @@ class ShiftPulseViewModel(
                         shift = shift,
                         orders = ordersInWindow,
                         totalBasePayCents = ordersInWindow.sumOf { it.basePayCents },
-                        totalTipCents = ordersInWindow.sumOf { it.tipCents }
+                        totalTipCents = ordersInWindow.sumOf { it.tipCents },
+                        questBonusCents = summary.questBonusCents
                     )
                 } else {
                     null
@@ -228,6 +279,26 @@ class ShiftPulseViewModel(
             nowMillis = now
         )
 
+        val activeSummary = core.activeShift?.let { active ->
+            core.shiftSummaries.firstOrNull { it.shift.id == active.id }
+        }
+        val totalSpentToday = MetricsCalculator.computeTotalSpentTodayCents(
+            shifts = core.shifts,
+            activeShiftId = core.activeShift?.id,
+            activeShiftExpenses = activeExpenses,
+            nowMillis = now
+        )
+        val draftCash = core.activeShift?.id?.let { draftMap[it] }
+        val activeReconciliation = activeSummary?.let {
+            MetricsCalculator.computeShiftReconciliation(
+                summary = it,
+                expenses = activeExpenses,
+                cashLogs = activeCashLogs,
+                totalSpentTodayCents = totalSpentToday,
+                actualCashInHandCents = draftCash
+            )
+        }
+
         UiState.Success(
             ShiftPulseDashboardData(
                 shifts = core.shifts,
@@ -251,7 +322,12 @@ class ShiftPulseViewModel(
                 settlementCandidates = settlementCandidates,
                 isMorningSettlementWindow = MetricsCalculator.isMorningSettlementHours(now),
                 todayEarnedCents = core.todayEarnedCents,
-                lastEndedShiftSummary = core.lastEndedShiftSummary
+                lastEndedShiftSummary = core.lastEndedShiftSummary,
+                activeShiftExpenses = activeExpenses,
+                activeShiftCashLogs = activeCashLogs,
+                activeShiftReconciliation = activeReconciliation,
+                totalSpentTodayCents = totalSpentToday,
+                actualCashDraftCents = draftCash ?: core.activeShift?.actualCashInHandCents
             )
         ) as UiState<ShiftPulseDashboardData>
     }
@@ -294,9 +370,19 @@ class ShiftPulseViewModel(
         _statusMessage.value = null
     }
 
-    fun startShift(platform: String, startedAtMillis: Long, notes: String) {
-        runMutation(successMsg = "Shift started & synced") {
-            repository.startShift(platform, startedAtMillis, notes).map { }
+    fun startShift(
+        platform: String,
+        startedAtMillis: Long,
+        notes: String,
+        openingCashCents: Long = 0L
+    ) {
+        val msg = if (openingCashCents > 0L) {
+            "Shift started • Opening ${Formatters.formatTakaInt(openingCashCents)}"
+        } else {
+            "Shift started & synced"
+        }
+        runMutation(successMsg = msg) {
+            repository.startShift(platform, startedAtMillis, notes, openingCashCents).map { }
         }
     }
 
@@ -304,10 +390,11 @@ class ShiftPulseViewModel(
         platform: String,
         startedAtMillis: Long,
         endedAtMillis: Long,
-        notes: String
+        notes: String,
+        openingCashCents: Long = 0L
     ) {
         runMutation(successMsg = "Missed shift saved to cloud") {
-            repository.logCompletedShift(platform, startedAtMillis, endedAtMillis, notes).map { }
+            repository.logCompletedShift(platform, startedAtMillis, endedAtMillis, notes, openingCashCents).map { }
         }
     }
 
@@ -317,16 +404,118 @@ class ShiftPulseViewModel(
         startedAtMillis: Long,
         endedAtMillis: Long?,
         status: String,
-        notes: String
+        notes: String,
+        openingCashCents: Long? = null
     ) {
         runMutation(successMsg = "Shift updated") {
-            repository.updateShift(shiftId, platform, startedAtMillis, endedAtMillis, status, notes)
+            repository.updateShift(shiftId, platform, startedAtMillis, endedAtMillis, status, notes, openingCashCents)
         }
     }
 
-    fun endShift(shift: ShiftRecord, endedAtMillis: Long, notes: String) {
-        runMutation(successMsg = "Shift completed & synced") {
-            repository.endShift(shift.id, shift.startedAtMillis, endedAtMillis, notes)
+    fun endShift(
+        shift: ShiftRecord,
+        endedAtMillis: Long,
+        notes: String,
+        totalExpensesCents: Long = shift.totalExpensesCents,
+        codDepositedCents: Long = shift.codDepositedCents,
+        netTakeHomeProfitCents: Long = 0L,
+        actualCashInHandCents: Long? = null,
+        cashVarianceCents: Long? = null,
+        cashVarianceStatus: String = ""
+    ) {
+        runMutation(successMsg = "Shift completed & receipt synced") {
+            repository.endShift(
+                shiftId = shift.id,
+                startedAtMillis = shift.startedAtMillis,
+                endedAtMillis = endedAtMillis,
+                notes = notes,
+                totalExpensesCents = totalExpensesCents,
+                codDepositedCents = codDepositedCents,
+                netTakeHomeProfitCents = netTakeHomeProfitCents,
+                actualCashInHandCents = actualCashInHandCents,
+                cashVarianceCents = cashVarianceCents,
+                cashVarianceStatus = cashVarianceStatus
+            )
+        }
+    }
+
+    fun updateActualCashDraft(shiftId: String, amountCents: Long?) {
+        _actualCashDraftByShiftId.value = _actualCashDraftByShiftId.value.toMutableMap().apply {
+            put(shiftId, amountCents)
+        }
+    }
+
+    fun savePocketCheck(
+        shiftId: String,
+        actualCashInHandCents: Long,
+        expectedCashInHandCents: Long,
+        netTakeHomeProfitCents: Long
+    ) {
+        updateActualCashDraft(shiftId, actualCashInHandCents)
+        val variance = actualCashInHandCents - expectedCashInHandCents
+        val label = when {
+            variance == 0L -> "Pocket balanced (৳0)"
+            variance > 0L -> "Surplus saved (${Formatters.formatSignedTakaInt(variance)})"
+            else -> "Shortfall logged (${Formatters.formatSignedTakaInt(variance)})"
+        }
+        runMutation(successMsg = label) {
+            repository.saveShiftPocketCheck(
+                shiftId = shiftId,
+                actualCashInHandCents = actualCashInHandCents,
+                expectedCashInHandCents = expectedCashInHandCents,
+                netTakeHomeProfitCents = netTakeHomeProfitCents
+            )
+        }
+    }
+
+    fun addShiftExpense(
+        shiftId: String,
+        category: String,
+        amountCents: Long,
+        note: String
+    ) {
+        runMutation(successMsg = "−${Formatters.formatTakaInt(amountCents)} $category logged") {
+            repository.addShiftExpense(
+                shiftId = shiftId,
+                category = category,
+                amountCents = amountCents,
+                note = note
+            )
+        }
+    }
+
+    fun deleteShiftExpense(shiftId: String, expense: ShiftExpense) {
+        runMutation(successMsg = "Removed ${expense.category} (${Formatters.formatTakaInt(expense.amountCents)})") {
+            repository.deleteShiftExpense(shiftId, expense)
+        }
+    }
+
+    fun addShiftCashLog(
+        shiftId: String,
+        type: String,
+        channel: String,
+        amountCents: Long,
+        note: String
+    ) {
+        val msg = when (type) {
+            ShiftCashLog.TYPE_COD_DEPOSIT -> "Deposited ${Formatters.formatTakaInt(amountCents)} via $channel"
+            ShiftCashLog.TYPE_COD_COLLECTED -> "COD collected ${Formatters.formatTakaInt(amountCents)}"
+            else -> "Instant cash +${Formatters.formatTakaInt(amountCents)}"
+        }
+        runMutation(successMsg = msg) {
+            repository.addShiftCashLog(
+                shiftId = shiftId,
+                type = type,
+                channel = channel,
+                amountCents = amountCents,
+                note = note
+            )
+        }
+    }
+
+    fun deleteShiftCashLog(shiftId: String, log: ShiftCashLog) {
+        runMutation(successMsg = "Cash entry removed (${Formatters.formatTakaInt(log.amountCents)})") {
+            repository.deleteShiftCashLog(shiftId, log)
         }
     }
 

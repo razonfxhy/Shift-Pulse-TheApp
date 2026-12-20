@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -69,6 +70,7 @@ import com.example.model.MetricsCalculator
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.model.TimeFilterPreset
+import com.example.ui.components.CashVarianceBadge
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.KpiTile
 import com.example.ui.components.OrderRowCard
@@ -679,6 +681,42 @@ private fun ShiftHistoryHeaderCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (summary.shift.hasCashActivity()) {
+                val shift = summary.shift
+                val profitCents = if (shift.status == ShiftRecord.STATUS_COMPLETED && shift.netTakeHomeProfitCents != 0L) {
+                    shift.netTakeHomeProfitCents
+                } else {
+                    summary.netTakeHomeProfitCents
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                    border = BorderStroke(1.dp, semanticColors.frostedBorder),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Exp ${Formatters.formatTakaInt(shift.totalExpensesCents)} • COD ${Formatters.formatTakaInt(shift.codDepositedCents)} • Net ${Formatters.formatTakaInt(profitCents)}",
+                            style = TabularSmallStyle.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        shift.cashVarianceCents?.let { variance ->
+                            Spacer(modifier = Modifier.width(6.dp))
+                            CashVarianceBadge(varianceCents = variance)
+                        }
+                    }
+                }
             }
 
             Row(

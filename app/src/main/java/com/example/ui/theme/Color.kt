@@ -54,3 +54,13 @@ val FoodiDarkSectionBand = Color(0xFF080A0D)
 val FoodiDarkBorder = Color(0xFF2B313E)
 val FoodiTextPrimaryDark = Color(0xFFF3F4F6)
 val FoodiTextSecondaryDark = Color(0xFF9CA3AF)
+
+// Cash Reconciliation & Variance Status Accents (Requested Exact Hex)
+val CashBalancedNeonGreen = Color(0xFF00E676)
+val CashBalancedGreenLight = Color(0xFF00A152)
+val CashBalancedGreenSoft = Color(0x1F00E676)
+val CashShortCoralRed = Color(0xFFFF5252)
+val CashShortRedSoft = Color(0x22FF5252)
+val FrostedGlassDarkBorder = Color(0x2EFFFFFF)
+val FrostedGlassDarkSurface = Color(0xE612151C)
+

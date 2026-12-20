@@ -26,9 +26,34 @@ data class ShiftRecord(
     val endedAtMillis: Long? = null,
     val status: String = STATUS_ACTIVE,
     val notes: String = "",
+    val openingCashCents: Long = 0L,
+    val codCollectedCents: Long = 0L,
+    val instantCashCents: Long = 0L,
+    val codDepositedCents: Long = 0L,
+    val totalExpensesCents: Long = 0L,
+    val actualCashInHandCents: Long? = null,
+    val netTakeHomeProfitCents: Long = 0L,
+    val cashVarianceCents: Long? = null,
+    val cashVarianceStatus: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val expectedCashInHandCents: Long
+        get() = (openingCashCents + codCollectedCents + instantCashCents) - (totalExpensesCents + codDepositedCents)
+
+    val codLiabilityCents: Long
+        get() = codCollectedCents - codDepositedCents
+
+    fun hasCashActivity(): Boolean {
+        return openingCashCents > 0L ||
+            codCollectedCents > 0L ||
+            instantCashCents > 0L ||
+            codDepositedCents > 0L ||
+            totalExpensesCents > 0L ||
+            actualCashInHandCents != null ||
+            cashVarianceStatus.isNotEmpty()
+    }
+
     fun durationMillis(nowMillis: Long): Long {
         val end = endedAtMillis ?: nowMillis
         return (end - startedAtMillis).coerceAtLeast(0L)
@@ -37,7 +62,111 @@ data class ShiftRecord(
     companion object {
         const val STATUS_ACTIVE = "active"
         const val STATUS_COMPLETED = "completed"
+        const val VARIANCE_BALANCED = "balanced"
+        const val VARIANCE_SURPLUS = "surplus"
+        const val VARIANCE_SHORT = "short"
+
+        fun varianceStatusFor(varianceCents: Long): String = when {
+            varianceCents == 0L -> VARIANCE_BALANCED
+            varianceCents > 0L -> VARIANCE_SURPLUS
+            else -> VARIANCE_SHORT
+        }
     }
+}
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class ShiftExpense(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val shiftId: String = "",
+    val category: String = "",
+    val amountCents: Long = 0L,
+    val note: String = "",
+    val occurredAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Immutable
+@Keep
+@IgnoreExtraProperties
+data class ShiftCashLog(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val shiftId: String = "",
+    val type: String = TYPE_COD_DEPOSIT,
+    val channel: String = CHANNEL_BKASH,
+    val amountCents: Long = 0L,
+    val note: String = "",
+    val occurredAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun isCodDeposit(): Boolean = type == TYPE_COD_DEPOSIT
+    fun isCodCollected(): Boolean = type == TYPE_COD_COLLECTED
+    fun isInstantCash(): Boolean = type == TYPE_INSTANT_CASH
+
+    companion object {
+        const val TYPE_COD_COLLECTED = "cod_collected"
+        const val TYPE_INSTANT_CASH = "instant_cash"
+        const val TYPE_COD_DEPOSIT = "cod_deposit"
+
+        const val CHANNEL_BKASH = "bKash"
+        const val CHANNEL_NAGAD = "Nagad"
+        const val CHANNEL_CASH_HUB = "Cash/Hub"
+        const val CHANNEL_CUSTOMER = "Customer"
+    }
+}
+
+@Immutable
+data class ExpensePreset(
+    val category: String,
+    val defaultAmountCents: Long?
+)
+
+object ShiftExpensePresets {
+    val ALL: List<ExpensePreset> = listOf(
+        ExpensePreset("Tea", 20_00L),
+        ExpensePreset("Snack", 50_00L),
+        ExpensePreset("Drink", 35_00L),
+        ExpensePreset("Smoke", 20_00L),
+        ExpensePreset("Charging/Data", null),
+        ExpensePreset("Misc", null)
+    )
+}
+
+@Immutable
+data class ShiftReconciliationSummary(
+    val openingCashCents: Long = 0L,
+    val codCollectedCents: Long = 0L,
+    val instantCashCents: Long = 0L,
+    val codDepositedCents: Long = 0L,
+    val totalExpensesCents: Long = 0L,
+    val totalSpentTodayCents: Long = 0L,
+    val deliveryFareCents: Long = 0L,
+    val tipsCents: Long = 0L,
+    val questBonusCents: Long = 0L,
+    val actualCashInHandCents: Long? = null
+) {
+    val appEarningsCents: Long
+        get() = deliveryFareCents + tipsCents + questBonusCents
+
+    val codLiabilityCents: Long
+        get() = codCollectedCents - codDepositedCents
+
+    val expectedCashInHandCents: Long
+        get() = (openingCashCents + codCollectedCents + instantCashCents) - (totalExpensesCents + codDepositedCents)
+
+    val netTakeHomeProfitCents: Long
+        get() = appEarningsCents - totalExpensesCents
+
+    val varianceCents: Long?
+        get() = actualCashInHandCents?.let { it - expectedCashInHandCents }
+
+    val varianceStatus: String
+        get() = varianceCents?.let { ShiftRecord.varianceStatusFor(it) } ?: ""
 }
 
 @Immutable
@@ -393,10 +522,17 @@ data class ShiftSummary(
     val shift: ShiftRecord,
     val orders: List<DeliveryOrder>,
     val totalBasePayCents: Long,
-    val totalTipCents: Long
+    val totalTipCents: Long,
+    val questBonusCents: Long = 0L
 ) {
     val totalEarnedCents: Long
         get() = totalBasePayCents + totalTipCents
+
+    val appEarningsCents: Long
+        get() = totalBasePayCents + totalTipCents + questBonusCents
+
+    val netTakeHomeProfitCents: Long
+        get() = appEarningsCents - shift.totalExpensesCents
 
     fun hourlyRateCents(nowMillis: Long): Long {
         val durationMs = shift.durationMillis(nowMillis)
@@ -534,6 +670,22 @@ object Formatters {
         return if (subunits < 0L) "-$formatted" else formatted
     }
 
+    fun formatTakaInt(subunits: Long): String {
+        val roundedTaka = (kotlin.math.abs(subunits) / 100.0).roundToLong()
+        val formatted = wholeFormat.get()!!.format(roundedTaka)
+        return if (subunits < 0L && roundedTaka > 0L) "-৳$formatted" else "৳$formatted"
+    }
+
+    fun formatSignedTakaInt(subunits: Long): String {
+        val roundedTaka = (kotlin.math.abs(subunits) / 100.0).roundToLong()
+        val formatted = wholeFormat.get()!!.format(roundedTaka)
+        return when {
+            roundedTaka == 0L -> "৳0"
+            subunits > 0L -> "+৳$formatted"
+            else -> "-৳$formatted"
+        }
+    }
+
     fun formatHourlyCents(subunitsPerHour: Long): String {
         return "${formatCents(subunitsPerHour)}/hr"
     }
@@ -548,6 +700,11 @@ object Formatters {
         } else {
             String.format(Locale.US, "%.2f", subunits / 100.0)
         }
+    }
+
+    fun formatInputInt(subunits: Long): String {
+        val roundedTaka = (subunits / 100.0).roundToLong()
+        return roundedTaka.toString()
     }
 
     fun formatDurationCompact(millis: Long): String {
@@ -1595,6 +1752,90 @@ object MetricsCalculator {
             topRestaurantsByOrders = topRestaurantsByOrders,
             topRestaurantsByEarnings = topRestaurantsByEarnings,
             topRestaurantsByTips = topRestaurantsByTips
+        )
+    }
+
+    fun computeQuestBonusForShift(
+        shift: ShiftRecord,
+        quests: List<QuestBonus>,
+        nowMillis: Long
+    ): Long {
+        val shiftStart = shift.startedAtMillis
+        val shiftEnd = shift.endedAtMillis ?: nowMillis
+        return quests.sumOf { q ->
+            val earned = q.earnedAtMillis
+            if (q.status == QuestBonus.STATUS_CLAIMED &&
+                earned != null &&
+                q.bonusAmountCents > 0L &&
+                earned in shiftStart..shiftEnd
+            ) {
+                q.bonusAmountCents
+            } else {
+                0L
+            }
+        }
+    }
+
+    fun computeTotalSpentTodayCents(
+        shifts: List<ShiftRecord>,
+        activeShiftId: String?,
+        activeShiftExpenses: List<ShiftExpense>,
+        nowMillis: Long
+    ): Long {
+        val dayStart = startOfDayMillis(nowMillis)
+        val dayEnd = FoodiDailyQuestSpec.dayEndMillis(dayStart)
+        val otherShiftsToday = shifts
+            .filter { it.id != activeShiftId && (it.startedAtMillis in dayStart..dayEnd || (it.endedAtMillis ?: 0L) in dayStart..dayEnd) }
+            .sumOf { it.totalExpensesCents.coerceAtLeast(0L) }
+        val activeToday = if (activeShiftId != null) {
+            val activeShift = shifts.firstOrNull { it.id == activeShiftId }
+            val activeFromList = activeShiftExpenses.sumOf { it.amountCents.coerceAtLeast(0L) }
+            maxOf(activeFromList, activeShift?.totalExpensesCents?.coerceAtLeast(0L) ?: 0L)
+        } else {
+            0L
+        }
+        return otherShiftsToday + activeToday
+    }
+
+    fun computeShiftReconciliation(
+        summary: ShiftSummary,
+        expenses: List<ShiftExpense>,
+        cashLogs: List<ShiftCashLog>,
+        totalSpentTodayCents: Long,
+        actualCashInHandCents: Long?
+    ): ShiftReconciliationSummary {
+        val shift = summary.shift
+        val expensesTotal = if (expenses.isNotEmpty()) {
+            expenses.sumOf { it.amountCents.coerceAtLeast(0L) }
+        } else {
+            shift.totalExpensesCents.coerceAtLeast(0L)
+        }
+        val codCollected = if (cashLogs.isNotEmpty()) {
+            cashLogs.filter { it.isCodCollected() }.sumOf { it.amountCents.coerceAtLeast(0L) }
+        } else {
+            shift.codCollectedCents.coerceAtLeast(0L)
+        }
+        val instantCash = if (cashLogs.isNotEmpty()) {
+            cashLogs.filter { it.isInstantCash() }.sumOf { it.amountCents.coerceAtLeast(0L) }
+        } else {
+            shift.instantCashCents.coerceAtLeast(0L)
+        }
+        val codDeposited = if (cashLogs.isNotEmpty()) {
+            cashLogs.filter { it.isCodDeposit() }.sumOf { it.amountCents.coerceAtLeast(0L) }
+        } else {
+            shift.codDepositedCents.coerceAtLeast(0L)
+        }
+        return ShiftReconciliationSummary(
+            openingCashCents = shift.openingCashCents.coerceAtLeast(0L),
+            codCollectedCents = codCollected,
+            instantCashCents = instantCash,
+            codDepositedCents = codDeposited,
+            totalExpensesCents = expensesTotal,
+            totalSpentTodayCents = maxOf(totalSpentTodayCents, expensesTotal),
+            deliveryFareCents = summary.totalBasePayCents,
+            tipsCents = summary.totalTipCents,
+            questBonusCents = summary.questBonusCents,
+            actualCashInHandCents = actualCashInHandCents ?: shift.actualCashInHandCents
         )
     }
 }

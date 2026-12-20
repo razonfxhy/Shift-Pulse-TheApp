@@ -130,12 +130,14 @@ import com.example.ui.components.AccountSyncDialog
 import com.example.ui.components.AddEditOrderDialog
 import com.example.ui.components.AddEditQuestDialog
 import com.example.ui.components.AddOrEditLentDialog
+import com.example.ui.components.CashDepositBottomSheet
 import com.example.ui.components.CustomTimeFilterDialog
 import com.example.ui.components.DisburseVaultDialog
 import com.example.ui.components.EditDailyQuestGoalsDialog
 import com.example.ui.components.EndShiftDialog
 import com.example.ui.components.ExportPdfDialog
 import com.example.ui.components.LogOrEditShiftDialog
+import com.example.ui.components.QuickExpenseBottomSheet
 import com.example.ui.components.RecordRepaymentDialog
 import com.example.ui.components.StartShiftDialog
 import com.example.ui.components.StoreOrEditVaultDialog
@@ -327,6 +329,8 @@ private fun AuthenticatedShiftPulseShell(
     var showStoreOrEditVaultDialog by remember { mutableStateOf(false) }
     var editingVaultTransaction by remember { mutableStateOf<VaultTransaction?>(null) }
     var showDisburseVaultDialog by remember { mutableStateOf(false) }
+    var showQuickExpenseSheet by remember { mutableStateOf(false) }
+    var showCashDepositSheet by remember { mutableStateOf(false) }
     var showAddOrEditLentDialog by remember { mutableStateOf(false) }
     var editingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
     var repayingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
@@ -916,6 +920,20 @@ private fun AuthenticatedShiftPulseShell(
                                         },
                                         onDeleteOrderClick = { order ->
                                             viewModel.deleteOrder(order.id)
+                                        },
+                                        onOpenExpenseSheet = { showQuickExpenseSheet = true },
+                                        onOpenDepositSheet = { showCashDepositSheet = true },
+                                        onActualCashDraftChange = { shiftId, amountCents ->
+                                            viewModel.updateActualCashDraft(shiftId, amountCents)
+                                        },
+                                        onSavePocketCheck = { shiftId, actualCents, expectedCents, netProfitCents ->
+                                            viewModel.savePocketCheck(shiftId, actualCents, expectedCents, netProfitCents)
+                                        },
+                                        onDeleteExpense = { shiftId, exp ->
+                                            viewModel.deleteShiftExpense(shiftId, exp)
+                                        },
+                                        onDeleteCashLog = { shiftId, log ->
+                                            viewModel.deleteShiftCashLog(shiftId, log)
                                         }
                                     )
                                 }
@@ -1072,9 +1090,9 @@ private fun AuthenticatedShiftPulseShell(
                         if (showStartShiftDialog) {
                             StartShiftDialog(
                                 onDismiss = { showStartShiftDialog = false },
-                                onConfirm = { platform, startMs, notes ->
+                                onConfirm = { platform, startMs, notes, openingCashCents ->
                                     showStartShiftDialog = false
-                                    viewModel.startShift(platform, startMs, notes)
+                                    viewModel.startShift(platform, startMs, notes, openingCashCents)
                                 }
                             )
                         }
@@ -1086,29 +1104,73 @@ private fun AuthenticatedShiftPulseShell(
                                     showLogOrEditShiftDialog = false
                                     editingShift = null
                                 },
-                                onConfirmCreate = { platform, startMs, endMs, notes ->
+                                onConfirmCreate = { platform, startMs, endMs, notes, openingCashCents ->
                                     showLogOrEditShiftDialog = false
                                     editingShift = null
-                                    viewModel.logPastShift(platform, startMs, endMs, notes)
+                                    viewModel.logPastShift(platform, startMs, endMs, notes, openingCashCents)
                                 },
-                                onConfirmEdit = { shiftId, platform, startMs, endMs, status, notes ->
+                                onConfirmEdit = { shiftId, platform, startMs, endMs, status, notes, openingCashCents ->
                                     showLogOrEditShiftDialog = false
                                     editingShift = null
-                                    viewModel.updateShift(shiftId, platform, startMs, endMs, status, notes)
+                                    viewModel.updateShift(shiftId, platform, startMs, endMs, status, notes, openingCashCents)
                                 }
                             )
                         }
 
                         endShiftTarget?.let { (summary, nowMs) ->
+                            val isActiveTarget = data.activeShift?.id == summary.shift.id
                             EndShiftDialog(
                                 summary = summary,
                                 nowMillis = nowMs,
+                                reconciliation = if (isActiveTarget) data.activeShiftReconciliation else null,
+                                initialActualCashCents = if (isActiveTarget) data.actualCashDraftCents else summary.shift.actualCashInHandCents,
                                 onDismiss = { endShiftTarget = null },
-                                onConfirm = { updatedEndMs, updatedNotes ->
+                                onConfirm = { updatedEndMs, updatedNotes, totalExpCents, codDepCents, netProfitCents, actualCashCents, varianceCents, varianceStatus ->
                                     endShiftTarget = null
-                                    viewModel.endShift(summary.shift, updatedEndMs, updatedNotes)
+                                    viewModel.endShift(
+                                        shift = summary.shift,
+                                        endedAtMillis = updatedEndMs,
+                                        notes = updatedNotes,
+                                        totalExpensesCents = totalExpCents,
+                                        codDepositedCents = codDepCents,
+                                        netTakeHomeProfitCents = netProfitCents,
+                                        actualCashInHandCents = actualCashCents,
+                                        cashVarianceCents = varianceCents,
+                                        cashVarianceStatus = varianceStatus
+                                    )
                                 }
                             )
+                        }
+
+                        if (showQuickExpenseSheet) {
+                            val activeShiftId = data.activeShift?.id
+                            if (activeShiftId != null) {
+                                QuickExpenseBottomSheet(
+                                    onDismiss = { showQuickExpenseSheet = false },
+                                    onSaveExpense = { category, amountCents, note ->
+                                        showQuickExpenseSheet = false
+                                        viewModel.addShiftExpense(activeShiftId, category, amountCents, note)
+                                    }
+                                )
+                            } else {
+                                showQuickExpenseSheet = false
+                            }
+                        }
+
+                        if (showCashDepositSheet) {
+                            val activeShiftId = data.activeShift?.id
+                            if (activeShiftId != null) {
+                                CashDepositBottomSheet(
+                                    codLiabilityCents = data.activeShiftReconciliation?.codLiabilityCents ?: 0L,
+                                    onDismiss = { showCashDepositSheet = false },
+                                    onSaveCashLog = { type, channel, amountCents, note ->
+                                        showCashDepositSheet = false
+                                        viewModel.addShiftCashLog(activeShiftId, type, channel, amountCents, note)
+                                    }
+                                )
+                            } else {
+                                showCashDepositSheet = false
+                            }
                         }
 
                         if (showAddOrderDialog) {
