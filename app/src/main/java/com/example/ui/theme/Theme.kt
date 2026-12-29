@@ -33,11 +33,6 @@ data class ShiftPulseSemanticColors(
     val infoBlueSoft: Color,
     val alertRedSoft: Color,
     val headerOrangeDeep: Color,
-    val cashBalanced: Color,
-    val cashBalancedSoft: Color,
-    val cashShort: Color,
-    val cashShortSoft: Color,
-    val frostedBorder: Color,
     val isDark: Boolean
 )
 
@@ -55,11 +50,6 @@ private val LightSemanticColors = ShiftPulseSemanticColors(
     infoBlueSoft = FoodiInfoBlueSoft,
     alertRedSoft = FoodiAlertRedSoft,
     headerOrangeDeep = FoodiBurntOrange,
-    cashBalanced = CashBalancedGreenLight,
-    cashBalancedSoft = CashBalancedGreenSoft,
-    cashShort = CashShortCoralRed,
-    cashShortSoft = CashShortRedSoft,
-    frostedBorder = FoodiLightBorder,
     isDark = false
 )
 
@@ -77,11 +67,6 @@ private val DarkSemanticColors = ShiftPulseSemanticColors(
     infoBlueSoft = FoodiInfoBlueDarkSoft,
     alertRedSoft = FoodiAlertRedDarkSoft,
     headerOrangeDeep = Color(0xFF9A2D00),
-    cashBalanced = CashBalancedNeonGreen,
-    cashBalancedSoft = CashBalancedGreenSoft,
-    cashShort = CashShortCoralRed,
-    cashShortSoft = CashShortRedSoft,
-    frostedBorder = FrostedGlassDarkBorder,
     isDark = true
 )
 

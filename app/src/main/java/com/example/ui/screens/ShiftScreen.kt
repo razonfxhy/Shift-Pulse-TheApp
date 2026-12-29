@@ -1,11 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -51,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -60,11 +54,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.DeliveryOrder
 import com.example.model.Formatters
-import com.example.model.ShiftCashLog
-import com.example.model.ShiftExpense
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
-import com.example.ui.components.ActiveShiftCashReconciliationCard
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
 import com.example.ui.components.KpiTile
@@ -88,12 +79,6 @@ fun ShiftScreen(
     onAddOrderClick: (defaultShiftId: String?) -> Unit,
     onEditOrderClick: (DeliveryOrder) -> Unit,
     onDeleteOrderClick: (DeliveryOrder) -> Unit,
-    onOpenExpenseSheet: () -> Unit,
-    onOpenDepositSheet: () -> Unit,
-    onActualCashDraftChange: (shiftId: String, amountCents: Long?) -> Unit,
-    onSavePocketCheck: (shiftId: String, actualCashCents: Long, expectedCashCents: Long, netProfitCents: Long) -> Unit,
-    onDeleteExpense: (shiftId: String, expense: ShiftExpense) -> Unit,
-    onDeleteCashLog: (shiftId: String, log: ShiftCashLog) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semanticColors = LocalShiftPulseColors.current
@@ -137,39 +122,6 @@ fun ShiftScreen(
                         onLogOrder = { onAddOrderClick(data.shifts.firstOrNull()?.id) },
                         onRecallLastEndedShift = onRecallLastEndedShift
                     )
-                }
-            }
-
-            if (activeSummary != null && data.activeShiftReconciliation != null) {
-                val rec = data.activeShiftReconciliation
-                item(key = "cash_reconciliation_card", contentType = "reconciliation_card") {
-                    Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
-                        ActiveShiftCashReconciliationCard(
-                            reconciliation = rec,
-                            expenses = data.activeShiftExpenses,
-                            cashLogs = data.activeShiftCashLogs,
-                            actualCashDraftCents = data.actualCashDraftCents,
-                            onOpenExpenseSheet = onOpenExpenseSheet,
-                            onOpenDepositSheet = onOpenDepositSheet,
-                            onActualCashDraftChange = { amt ->
-                                onActualCashDraftChange(activeSummary.shift.id, amt)
-                            },
-                            onSavePocketCheck = { actualCents ->
-                                onSavePocketCheck(
-                                    activeSummary.shift.id,
-                                    actualCents,
-                                    rec.expectedCashInHandCents,
-                                    rec.netTakeHomeProfitCents
-                                )
-                            },
-                            onDeleteExpense = { exp ->
-                                onDeleteExpense(activeSummary.shift.id, exp)
-                            },
-                            onDeleteCashLog = { log ->
-                                onDeleteCashLog(activeSummary.shift.id, log)
-                            }
-                        )
-                    }
                 }
             }
 
@@ -280,8 +232,7 @@ fun ShiftScreen(
                             order = order,
                             isLatest = index == 0,
                             onEdit = { onEditOrderClick(order) },
-                            onDelete = { onDeleteOrderClick(order) },
-                            modifier = Modifier.animateItem()
+                            onDelete = { onDeleteOrderClick(order) }
                         )
                     }
                 }
@@ -325,8 +276,8 @@ private fun ActiveShiftHeroCard(
 
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.6f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            border = BorderStroke(1.dp, semanticColors.subtleBorder),
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -483,20 +434,9 @@ private fun ActiveShiftHeroCard(
 
 @Composable
 private fun LivePulseDot(color: Color) {
-    val pulseTransition = rememberInfiniteTransition(label = "live_pulse")
-    val pulseAlpha = pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
     Box(
         modifier = Modifier
             .size(8.dp)
-            .graphicsLayer { alpha = pulseAlpha.value }
             .background(color, CircleShape)
     )
 }
@@ -520,9 +460,14 @@ private fun LiveHourlyAvgText(
     nowMillisState: State<Long>,
     color: Color
 ) {
-    val hourlyCents = summary.hourlyRateCents(nowMillisState.value)
+    val hourlyBucketText by remember(summary, nowMillisState) {
+        derivedStateOf {
+            val bucketMs = (nowMillisState.value / 10_000L) * 10_000L
+            Formatters.formatHourlyTk(summary.hourlyRateCents(bucketMs))
+        }
+    }
     Text(
-        text = Formatters.formatHourlyTk(hourlyCents),
+        text = hourlyBucketText,
         style = TabularHeroNumberStyle.copy(fontSize = 30.sp),
         color = color
     )
@@ -558,8 +503,8 @@ private fun IdleShiftHeroCard(
 
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
-            border = BorderStroke(1.dp, semanticColors.subtleBorder.copy(alpha = 0.6f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            border = BorderStroke(1.dp, semanticColors.subtleBorder),
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()

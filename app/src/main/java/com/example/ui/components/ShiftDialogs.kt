@@ -71,7 +71,6 @@ import com.example.model.FoodiDailyQuestSpec
 import com.example.model.Formatters
 import com.example.model.MetricsCalculator
 import com.example.model.QuestBonus
-import com.example.model.ShiftReconciliationSummary
 import com.example.model.ShiftRecord
 import com.example.model.ShiftSummary
 import com.example.ui.theme.LocalShiftPulseColors
@@ -207,15 +206,13 @@ fun DateTimePickerRow(
 @Composable
 fun StartShiftDialog(
     onDismiss: () -> Unit,
-    onConfirm: (platform: String, startedAtMillis: Long, notes: String, openingCashCents: Long) -> Unit
+    onConfirm: (platform: String, startedAtMillis: Long, notes: String) -> Unit
 ) {
     var platform by remember { mutableStateOf(DeliveryPlatform.FOODI.displayName) }
     var startMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var openingCashText by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
 
     val quickOffsets = remember { listOf(0 to "Now", 15 to "-15m", 30 to "-30m", 60 to "-1h") }
-    val quickCashPresets = remember { listOf(0L, 200L, 500L, 1000L) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -252,34 +249,6 @@ fun StartShiftDialog(
                 }
 
                 OutlinedTextField(
-                    value = openingCashText,
-                    onValueChange = { raw ->
-                        openingCashText = raw.filter { it.isDigit() }.take(7)
-                    },
-                    label = { Text("Opening Personal Cash (৳, optional)") },
-                    placeholder = { Text("Cash already in your pocket") },
-                    prefix = { Text("৳ ", fontWeight = FontWeight.Bold) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("start_shift_opening_cash_input")
-                )
-
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    quickCashPresets.forEach { presetTaka ->
-                        val selected = (openingCashText.toLongOrNull() ?: 0L) == presetTaka && openingCashText.isNotEmpty()
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                openingCashText = if (presetTaka == 0L) "0" else presetTaka.toString()
-                            },
-                            label = { Text("৳$presetTaka") }
-                        )
-                    }
-                }
-
-                OutlinedTextField(
                     value = notes,
                     onValueChange = { if (it.length <= 200) notes = it },
                     label = { Text("Zone / Notes (optional)") },
@@ -295,9 +264,7 @@ fun StartShiftDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val openingCashCents = (openingCashText.toLongOrNull() ?: 0L)
-                        .coerceIn(0L, 1_000_000L) * 100L
-                    onConfirm(platform, startMillis, notes, openingCashCents)
+                    onConfirm(platform, startMillis, notes)
                 },
                 modifier = Modifier.testTag("confirm_start_shift_button")
             ) {
@@ -315,8 +282,8 @@ fun StartShiftDialog(
 fun LogOrEditShiftDialog(
     editingShift: ShiftRecord? = null,
     onDismiss: () -> Unit,
-    onConfirmCreate: (platform: String, startedAtMillis: Long, endedAtMillis: Long, notes: String, openingCashCents: Long) -> Unit,
-    onConfirmEdit: (shiftId: String, platform: String, startedAtMillis: Long, endedAtMillis: Long?, status: String, notes: String, openingCashCents: Long) -> Unit
+    onConfirmCreate: (platform: String, startedAtMillis: Long, endedAtMillis: Long, notes: String) -> Unit,
+    onConfirmEdit: (shiftId: String, platform: String, startedAtMillis: Long, endedAtMillis: Long?, status: String, notes: String) -> Unit
 ) {
     val semanticColors = LocalShiftPulseColors.current
     val now = remember { System.currentTimeMillis() }
@@ -330,11 +297,6 @@ fun LogOrEditShiftDialog(
     }
     var endMillis by remember {
         mutableLongStateOf(editingShift?.endedAtMillis ?: now)
-    }
-    var openingCashText by remember {
-        mutableStateOf(
-            editingShift?.openingCashCents?.takeIf { it > 0L }?.let { Formatters.formatInputInt(it) } ?: ""
-        )
     }
     var notes by remember { mutableStateOf(editingShift?.notes ?: "") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -435,20 +397,6 @@ fun LogOrEditShiftDialog(
                 }
 
                 OutlinedTextField(
-                    value = openingCashText,
-                    onValueChange = { raw ->
-                        openingCashText = raw.filter { it.isDigit() }.take(7)
-                    },
-                    label = { Text("Opening Personal Cash (৳, optional)") },
-                    prefix = { Text("৳ ", fontWeight = FontWeight.Bold) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("shift_opening_cash_input")
-                )
-
-                OutlinedTextField(
                     value = notes,
                     onValueChange = { if (it.length <= 200) notes = it },
                     label = { Text("Zone / Notes (optional)") },
@@ -480,10 +428,8 @@ fun LogOrEditShiftDialog(
                         errorText = "End time must be after start time"
                         return@Button
                     }
-                    val openingCashCents = (openingCashText.toLongOrNull() ?: 0L)
-                        .coerceIn(0L, 1_000_000L) * 100L
                     if (editingShift == null) {
-                        onConfirmCreate(platform, startMillis, endMillis, notes, openingCashCents)
+                        onConfirmCreate(platform, startMillis, endMillis, notes)
                     } else {
                         onConfirmEdit(
                             editingShift.id,
@@ -491,8 +437,7 @@ fun LogOrEditShiftDialog(
                             startMillis,
                             if (isEditingActive) null else endMillis,
                             editingShift.status,
-                            notes,
-                            openingCashCents
+                            notes
                         )
                     }
                 },
@@ -511,48 +456,19 @@ fun LogOrEditShiftDialog(
 fun EndShiftDialog(
     summary: ShiftSummary,
     nowMillis: Long,
-    reconciliation: ShiftReconciliationSummary? = null,
-    initialActualCashCents: Long? = null,
     onDismiss: () -> Unit,
-    onConfirm: (
-        endedAtMillis: Long,
-        notes: String,
-        totalExpensesCents: Long,
-        codDepositedCents: Long,
-        netTakeHomeProfitCents: Long,
-        actualCashInHandCents: Long?,
-        cashVarianceCents: Long?,
-        cashVarianceStatus: String
-    ) -> Unit
+    onConfirm: (endedAtMillis: Long, notes: String) -> Unit
 ) {
     val semanticColors = LocalShiftPulseColors.current
     var notes by remember { mutableStateOf(summary.shift.notes) }
     var endMillis by remember { mutableLongStateOf(nowMillis.coerceAtLeast(summary.shift.startedAtMillis)) }
-    var actualCashText by remember(initialActualCashCents) {
-        mutableStateOf(initialActualCashCents?.let { Formatters.formatInputInt(it) } ?: "")
-    }
 
     val durationMs = (endMillis - summary.shift.startedAtMillis).coerceAtLeast(0L)
     val hourlyCents = if (durationMs < 60_000L) 0L else ((summary.totalEarnedCents / (durationMs / 3_600_000.0)).toLong())
 
-    val totalExpensesCents = reconciliation?.totalExpensesCents ?: summary.shift.totalExpensesCents
-    val codDepositedCents = reconciliation?.codDepositedCents ?: summary.shift.codDepositedCents
-    val codCollectedCents = reconciliation?.codCollectedCents ?: summary.shift.codCollectedCents
-    val appEarningsCents = reconciliation?.appEarningsCents ?: summary.appEarningsCents
-    val netTakeHomeProfitCents = appEarningsCents - totalExpensesCents
-    val expectedCashCents = reconciliation?.expectedCashInHandCents ?: summary.shift.expectedCashInHandCents
-
-    val actualCashCents = remember(actualCashText) {
-        if (actualCashText.isBlank()) null else {
-            actualCashText.filter { it.isDigit() }.toLongOrNull()?.takeIf { it in 0L..1_000_000L }?.times(100L)
-        }
-    }
-    val varianceCents = actualCashCents?.let { it - expectedCashCents }
-    val varianceStatus = varianceCents?.let { ShiftRecord.varianceStatusFor(it) } ?: ""
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("End-of-Shift Receipt") },
+        title = { Text("End Shift Summary") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -569,7 +485,7 @@ fun EndShiftDialog(
 
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, semanticColors.frostedBorder),
+                    border = BorderStroke(1.dp, semanticColors.subtleBorder),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -592,9 +508,31 @@ fun EndShiftDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("App Earnings", style = MaterialTheme.typography.bodyMedium)
+                            Text("Base Fare", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                Formatters.formatTakaInt(appEarningsCents),
+                                Formatters.formatTk(summary.totalBasePayCents),
+                                style = TabularMetricStyle,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Tips", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                Formatters.formatTk(summary.totalTipCents),
+                                style = TabularMetricStyle,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Shift Earned", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                Formatters.formatTk(summary.totalEarnedCents),
                                 style = TabularMetricStyle,
                                 color = semanticColors.basePay
                             )
@@ -605,85 +543,11 @@ fun EndShiftDialog(
                         ) {
                             Text("Shift Hourly Avg", style = MaterialTheme.typography.bodySmall)
                             Text(
-                                "${Formatters.formatTakaInt(hourlyCents)}/hr",
+                                Formatters.formatHourlyTk(hourlyCents),
                                 style = TabularSmallStyle,
                                 color = semanticColors.tipGold
                             )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Total Expenses", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "-${Formatters.formatTakaInt(totalExpensesCents)}",
-                                style = TabularMetricStyle,
-                                color = semanticColors.cashShort
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("COD Collected / Deposited", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "${Formatters.formatTakaInt(codCollectedCents)} / ${Formatters.formatTakaInt(codDepositedCents)}",
-                                style = TabularSmallStyle
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Expected Cash in Hand", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                Formatters.formatTakaInt(expectedCashCents),
-                                style = TabularSmallStyle,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Net Take-Home Profit", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                Formatters.formatTakaInt(netTakeHomeProfitCents),
-                                style = TabularMetricStyle,
-                                fontWeight = FontWeight.Bold,
-                                color = if (netTakeHomeProfitCents >= 0L) semanticColors.cashBalanced else semanticColors.cashShort
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = actualCashText,
-                    onValueChange = { raw ->
-                        actualCashText = raw.filter { it.isDigit() }.take(7)
-                    },
-                    label = { Text("Actual Cash in Hand (৳)") },
-                    placeholder = { Text("Count pocket cash for variance") },
-                    prefix = { Text("৳ ", fontWeight = FontWeight.Bold) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("end_shift_actual_cash_input")
-                )
-
-                if (varianceCents != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Final Cash Variance",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        CashVarianceBadge(varianceCents = varianceCents)
                     }
                 }
 
@@ -698,21 +562,10 @@ fun EndShiftDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onConfirm(
-                        endMillis,
-                        notes,
-                        totalExpensesCents,
-                        codDepositedCents,
-                        netTakeHomeProfitCents,
-                        actualCashCents,
-                        varianceCents,
-                        varianceStatus
-                    )
-                },
+                onClick = { onConfirm(endMillis, notes) },
                 modifier = Modifier.testTag("confirm_end_shift_button")
             ) {
-                Text("End & Save Receipt")
+                Text("End Shift")
             }
         },
         dismissButton = {

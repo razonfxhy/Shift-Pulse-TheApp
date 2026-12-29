@@ -4,8 +4,6 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +35,8 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.EmojiEvents
@@ -47,6 +45,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,13 +79,13 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +111,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
+import com.example.data.NetworkMonitor
 import com.example.data.ShiftPulseRepository
 import com.example.data.ThemeMode
 import com.example.export.PdfReportData
@@ -130,17 +130,16 @@ import com.example.ui.components.AccountSyncDialog
 import com.example.ui.components.AddEditOrderDialog
 import com.example.ui.components.AddEditQuestDialog
 import com.example.ui.components.AddOrEditLentDialog
-import com.example.ui.components.CashDepositBottomSheet
 import com.example.ui.components.CustomTimeFilterDialog
 import com.example.ui.components.DisburseVaultDialog
 import com.example.ui.components.EditDailyQuestGoalsDialog
 import com.example.ui.components.EndShiftDialog
 import com.example.ui.components.ExportPdfDialog
 import com.example.ui.components.LogOrEditShiftDialog
-import com.example.ui.components.QuickExpenseBottomSheet
 import com.example.ui.components.RecordRepaymentDialog
 import com.example.ui.components.StartShiftDialog
 import com.example.ui.components.StoreOrEditVaultDialog
+import com.example.ui.components.SyncStatusBanner
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.QuestsScreen
@@ -155,7 +154,6 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 const val ROUTE_SHIFT = "shift"
@@ -218,6 +216,10 @@ private val TopDestinations = listOf(
     )
 )
 
+private val BottomNavDestinations = TopDestinations.filter {
+    it.route == ROUTE_SHIFT || it.route == ROUTE_RESERVE
+}
+
 @Composable
 fun AppNavigation(
     themeMode: ThemeMode,
@@ -271,19 +273,16 @@ private fun AuthenticatedShiftPulseShell(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
-                ShiftPulseViewModel(ShiftPulseRepository(db), currentUserId)
+                val db = ShiftPulseRepository.createConfiguredFirestore(databaseId)
+                ShiftPulseViewModel(ShiftPulseRepository(db), currentUserId, NetworkMonitor(app))
             }
         }
     )
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { TopDestinations.size })
-    val currentPage by remember { derivedStateOf { pagerState.currentPage } }
-    val currentRoute by remember {
-        derivedStateOf { TopDestinations.getOrElse(pagerState.currentPage) { TopDestinations[0] }.route }
-    }
+    var currentRoute by rememberSaveable { mutableStateOf(ROUTE_SHIFT) }
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semanticColors = LocalShiftPulseColors.current
@@ -329,8 +328,6 @@ private fun AuthenticatedShiftPulseShell(
     var showStoreOrEditVaultDialog by remember { mutableStateOf(false) }
     var editingVaultTransaction by remember { mutableStateOf<VaultTransaction?>(null) }
     var showDisburseVaultDialog by remember { mutableStateOf(false) }
-    var showQuickExpenseSheet by remember { mutableStateOf(false) }
-    var showCashDepositSheet by remember { mutableStateOf(false) }
     var showAddOrEditLentDialog by remember { mutableStateOf(false) }
     var editingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
     var repayingLentRecord by remember { mutableStateOf<LentRecord?>(null) }
@@ -362,23 +359,11 @@ private fun AuthenticatedShiftPulseShell(
         }
     }
 
-    val navigateToPage: (Int) -> Unit = remember(pagerState, scope, haptic) {
-        { pageIndex ->
-            if (pagerState.currentPage != pageIndex) {
+    val navigateToRoute: (String) -> Unit = remember(haptic) {
+        { route ->
+            if (currentRoute != route) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                scope.launch {
-                    if (kotlin.math.abs(pagerState.currentPage - pageIndex) <= 1) {
-                        pagerState.animateScrollToPage(
-                            page = pageIndex,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
-                    } else {
-                        pagerState.scrollToPage(pageIndex)
-                    }
-                }
+                currentRoute = route
             }
         }
     }
@@ -387,8 +372,8 @@ private fun AuthenticatedShiftPulseShell(
         scope.launch { drawerState.close() }
     }
 
-    BackHandler(enabled = !drawerState.isOpen && currentPage != 0) {
-        navigateToPage(0)
+    BackHandler(enabled = !drawerState.isOpen && currentRoute != ROUTE_SHIFT) {
+        navigateToRoute(ROUTE_SHIFT)
     }
 
     ModalNavigationDrawer(
@@ -453,13 +438,13 @@ private fun AuthenticatedShiftPulseShell(
                         unselectedTextColor = MaterialTheme.colorScheme.onSurface
                     )
 
-                    TopDestinations.forEachIndexed { index, item ->
-                        val selected = currentPage == index
+                    TopDestinations.forEach { item ->
+                        val selected = currentRoute == item.route
                         NavigationDrawerItem(
                             selected = selected,
                             onClick = {
                                 scope.launch { drawerState.close() }
-                                navigateToPage(index)
+                                navigateToRoute(item.route)
                             },
                             colors = drawerItemColors,
                             icon = {
@@ -582,6 +567,7 @@ private fun AuthenticatedShiftPulseShell(
                         else -> stringResource(R.string.app_name)
                     }
 
+                    Column {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = barBgColor,
@@ -624,6 +610,18 @@ private fun AuthenticatedShiftPulseShell(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val pillIcon = when {
+                                !syncStatus.isOnline -> Icons.Rounded.WifiOff
+                                syncStatus.isUploading -> Icons.Rounded.CloudUpload
+                                syncStatus.isFromCache -> Icons.Rounded.CloudOff
+                                else -> Icons.Rounded.CloudDone
+                            }
+                            val pillText = when {
+                                !syncStatus.isOnline -> "Offline"
+                                syncStatus.isSlowUpload -> "Uploading…"
+                                syncStatus.isUploading -> "Syncing…"
+                                else -> "Foodi BD"
+                            }
                             Surface(
                                 color = if (isOrangeHeader) Color.White.copy(alpha = 0.2f) else semanticColors.emeraldSoft,
                                 shape = RoundedCornerShape(10.dp)
@@ -634,13 +632,13 @@ private fun AuthenticatedShiftPulseShell(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.CloudDone,
+                                        imageVector = pillIcon,
                                         contentDescription = null,
                                         tint = if (isOrangeHeader) Color.White else semanticColors.basePay,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = "Foodi BD",
+                                        text = pillText,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = if (isOrangeHeader) Color.White else semanticColors.basePay
@@ -690,6 +688,8 @@ private fun AuthenticatedShiftPulseShell(
                         }
                     }
                 )
+                    SyncStatusBanner(syncStatus = syncStatus)
+                    }
             },
             bottomBar = {
                 if (!useRail) {
@@ -706,11 +706,11 @@ private fun AuthenticatedShiftPulseShell(
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            TopDestinations.forEachIndexed { index, item ->
-                                val selected = currentPage == index
+                            BottomNavDestinations.forEach { item ->
+                                val selected = currentRoute == item.route
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { navigateToPage(index) },
+                                    onClick = { navigateToRoute(item.route) },
                                     colors = navColors,
                                     icon = {
                                         Icon(
@@ -801,11 +801,11 @@ private fun AuthenticatedShiftPulseShell(
                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        TopDestinations.forEachIndexed { index, item ->
-                            val selected = currentPage == index
+                        TopDestinations.forEach { item ->
+                            val selected = currentRoute == item.route
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { navigateToPage(index) },
+                                onClick = { navigateToRoute(item.route) },
                                 colors = railColors,
                                 icon = {
                                     Icon(
@@ -879,12 +879,8 @@ private fun AuthenticatedShiftPulseShell(
 
                     is UiState.Success -> {
                         val data = state.data
-                        HorizontalPager(
-                            state = pagerState,
-                            beyondViewportPageCount = 1,
-                            modifier = Modifier.fillMaxSize()
-                        ) { page ->
-                            when (TopDestinations[page].route) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            when (currentRoute) {
                                 ROUTE_SHIFT -> {
                                     ShiftScreen(
                                         data = data,
@@ -920,20 +916,6 @@ private fun AuthenticatedShiftPulseShell(
                                         },
                                         onDeleteOrderClick = { order ->
                                             viewModel.deleteOrder(order.id)
-                                        },
-                                        onOpenExpenseSheet = { showQuickExpenseSheet = true },
-                                        onOpenDepositSheet = { showCashDepositSheet = true },
-                                        onActualCashDraftChange = { shiftId, amountCents ->
-                                            viewModel.updateActualCashDraft(shiftId, amountCents)
-                                        },
-                                        onSavePocketCheck = { shiftId, actualCents, expectedCents, netProfitCents ->
-                                            viewModel.savePocketCheck(shiftId, actualCents, expectedCents, netProfitCents)
-                                        },
-                                        onDeleteExpense = { shiftId, exp ->
-                                            viewModel.deleteShiftExpense(shiftId, exp)
-                                        },
-                                        onDeleteCashLog = { shiftId, log ->
-                                            viewModel.deleteShiftCashLog(shiftId, log)
                                         }
                                     )
                                 }
@@ -959,10 +941,7 @@ private fun AuthenticatedShiftPulseShell(
                                                 startMillis = dayStartMs,
                                                 endMillis = FoodiDailyQuestSpec.dayEndMillis(dayStartMs)
                                             )
-                                            val historyPage = TopDestinations.indexOfFirst { it.route == ROUTE_HISTORY }
-                                            if (historyPage >= 0) {
-                                                navigateToPage(historyPage)
-                                            }
+                                            navigateToRoute(ROUTE_HISTORY)
                                         },
                                         onStartShiftClick = { showStartShiftDialog = true }
                                     )
@@ -1018,10 +997,23 @@ private fun AuthenticatedShiftPulseShell(
                                         data = data,
                                         onEditDailyGoalsClick = { showEditDailyGoalsDialog = true },
                                         onAdjustDailyDrops = { dayMs, current, delta ->
-                                            viewModel.adjustDailyQuestDrops(dayMs, current, delta, data.dailyQuestTiers)
+                                            val dayKey = FoodiDailyQuestSpec.dayKeyForMillis(dayMs)
+                                            viewModel.adjustDailyQuestDrops(
+                                                dayMillis = dayMs,
+                                                currentDrops = current,
+                                                delta = delta,
+                                                tiers = data.dailyQuestTiers,
+                                                existingQuest = data.dailyQuestsByDayKey[dayKey]
+                                            )
                                         },
                                         onSyncDailyFromOrders = { dayMs ->
-                                            viewModel.syncDailyQuestFromDayOrders(dayMs, data.orders, data.dailyQuestTiers)
+                                            val dayKey = FoodiDailyQuestSpec.dayKeyForMillis(dayMs)
+                                            viewModel.syncDailyQuestFromDayOrders(
+                                                dayMillis = dayMs,
+                                                orders = data.orders,
+                                                tiers = data.dailyQuestTiers,
+                                                existingQuest = data.dailyQuestsByDayKey[dayKey]
+                                            )
                                         },
                                         onAddQuestClick = {
                                             editingQuest = null
@@ -1063,7 +1055,7 @@ private fun AuthenticatedShiftPulseShell(
                                                 pendingRecallTarget = summary
                                             } else {
                                                 viewModel.recallShiftLive(summary.shift, activeShiftToEnd = null)
-                                                navigateToPage(0)
+                                                navigateToRoute(ROUTE_SHIFT)
                                             }
                                         },
                                         onAddOrderToShiftClick = { shiftId ->
@@ -1090,9 +1082,9 @@ private fun AuthenticatedShiftPulseShell(
                         if (showStartShiftDialog) {
                             StartShiftDialog(
                                 onDismiss = { showStartShiftDialog = false },
-                                onConfirm = { platform, startMs, notes, openingCashCents ->
+                                onConfirm = { platform, startMs, notes ->
                                     showStartShiftDialog = false
-                                    viewModel.startShift(platform, startMs, notes, openingCashCents)
+                                    viewModel.startShift(platform, startMs, notes)
                                 }
                             )
                         }
@@ -1104,73 +1096,33 @@ private fun AuthenticatedShiftPulseShell(
                                     showLogOrEditShiftDialog = false
                                     editingShift = null
                                 },
-                                onConfirmCreate = { platform, startMs, endMs, notes, openingCashCents ->
+                                onConfirmCreate = { platform, startMs, endMs, notes ->
                                     showLogOrEditShiftDialog = false
                                     editingShift = null
-                                    viewModel.logPastShift(platform, startMs, endMs, notes, openingCashCents)
+                                    viewModel.logPastShift(platform, startMs, endMs, notes)
                                 },
-                                onConfirmEdit = { shiftId, platform, startMs, endMs, status, notes, openingCashCents ->
+                                onConfirmEdit = { shiftId, platform, startMs, endMs, status, notes ->
                                     showLogOrEditShiftDialog = false
                                     editingShift = null
-                                    viewModel.updateShift(shiftId, platform, startMs, endMs, status, notes, openingCashCents)
+                                    viewModel.updateShift(shiftId, platform, startMs, endMs, status, notes)
                                 }
                             )
                         }
 
                         endShiftTarget?.let { (summary, nowMs) ->
-                            val isActiveTarget = data.activeShift?.id == summary.shift.id
                             EndShiftDialog(
                                 summary = summary,
                                 nowMillis = nowMs,
-                                reconciliation = if (isActiveTarget) data.activeShiftReconciliation else null,
-                                initialActualCashCents = if (isActiveTarget) data.actualCashDraftCents else summary.shift.actualCashInHandCents,
                                 onDismiss = { endShiftTarget = null },
-                                onConfirm = { updatedEndMs, updatedNotes, totalExpCents, codDepCents, netProfitCents, actualCashCents, varianceCents, varianceStatus ->
+                                onConfirm = { updatedEndMs, updatedNotes ->
                                     endShiftTarget = null
                                     viewModel.endShift(
                                         shift = summary.shift,
                                         endedAtMillis = updatedEndMs,
-                                        notes = updatedNotes,
-                                        totalExpensesCents = totalExpCents,
-                                        codDepositedCents = codDepCents,
-                                        netTakeHomeProfitCents = netProfitCents,
-                                        actualCashInHandCents = actualCashCents,
-                                        cashVarianceCents = varianceCents,
-                                        cashVarianceStatus = varianceStatus
+                                        notes = updatedNotes
                                     )
                                 }
                             )
-                        }
-
-                        if (showQuickExpenseSheet) {
-                            val activeShiftId = data.activeShift?.id
-                            if (activeShiftId != null) {
-                                QuickExpenseBottomSheet(
-                                    onDismiss = { showQuickExpenseSheet = false },
-                                    onSaveExpense = { category, amountCents, note ->
-                                        showQuickExpenseSheet = false
-                                        viewModel.addShiftExpense(activeShiftId, category, amountCents, note)
-                                    }
-                                )
-                            } else {
-                                showQuickExpenseSheet = false
-                            }
-                        }
-
-                        if (showCashDepositSheet) {
-                            val activeShiftId = data.activeShift?.id
-                            if (activeShiftId != null) {
-                                CashDepositBottomSheet(
-                                    codLiabilityCents = data.activeShiftReconciliation?.codLiabilityCents ?: 0L,
-                                    onDismiss = { showCashDepositSheet = false },
-                                    onSaveCashLog = { type, channel, amountCents, note ->
-                                        showCashDepositSheet = false
-                                        viewModel.addShiftCashLog(activeShiftId, type, channel, amountCents, note)
-                                    }
-                                )
-                            } else {
-                                showCashDepositSheet = false
-                            }
                         }
 
                         if (showAddOrderDialog) {
@@ -1206,6 +1158,7 @@ private fun AuthenticatedShiftPulseShell(
                                             completedAtMillis = completedMs
                                         )
                                     } else {
+                                        val orderDayKey = FoodiDailyQuestSpec.dayKeyForMillis(completedMs)
                                         viewModel.addOrder(
                                             shiftId = shiftId,
                                             platform = platform,
@@ -1215,6 +1168,7 @@ private fun AuthenticatedShiftPulseShell(
                                             completedAtMillis = completedMs,
                                             countTowardDailyQuest = countDaily,
                                             dailyQuestTiers = data.dailyQuestTiers,
+                                            existingDailyQuest = data.dailyQuestsByDayKey[orderDayKey],
                                             customQuestToIncrement = customQuest
                                         )
                                     }
@@ -1475,7 +1429,7 @@ private fun AuthenticatedShiftPulseShell(
                                                 shift = target.shift,
                                                 activeShiftToEnd = currentActive
                                             )
-                                            navigateToPage(0)
+                                            navigateToRoute(ROUTE_SHIFT)
                                         },
                                         modifier = Modifier.testTag("confirm_switch_recall_shift_button")
                                     ) {
@@ -1501,6 +1455,7 @@ private fun AuthenticatedShiftPulseShell(
             userEmail = currentUser.email,
             displayName = currentUser.displayName,
             themeMode = themeMode,
+            syncStatus = syncStatus,
             onSelectThemeMode = onSelectThemeMode,
             onDismiss = { showAccountDialog = false },
             onSignOut = {

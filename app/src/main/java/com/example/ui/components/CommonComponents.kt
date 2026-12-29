@@ -19,12 +19,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.SettingsBrightness
+import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +36,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -50,12 +54,93 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.SyncStatus
 import com.example.data.ThemeMode
 import com.example.model.DeliveryOrder
 import com.example.model.Formatters
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularMetricStyle
 import com.example.ui.theme.TabularSmallStyle
+
+@Composable
+fun SyncStatusBanner(
+    syncStatus: SyncStatus,
+    modifier: Modifier = Modifier
+) {
+    if (!syncStatus.shouldShowBanner) return
+    val semanticColors = LocalShiftPulseColors.current
+
+    val isErrorState = syncStatus.lastError != null
+    val isOfflineState = !syncStatus.isOnline
+    val bgColor = when {
+        isErrorState -> MaterialTheme.colorScheme.errorContainer
+        isOfflineState -> semanticColors.cardElevated
+        else -> semanticColors.peachSoft
+    }
+    val contentColor = when {
+        isErrorState -> MaterialTheme.colorScheme.onErrorContainer
+        isOfflineState -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val icon = when {
+        isOfflineState -> Icons.Rounded.WifiOff
+        syncStatus.isUploading -> Icons.Rounded.CloudUpload
+        else -> Icons.Rounded.CloudOff
+    }
+    val label = when {
+        isOfflineState && syncStatus.isUploading -> {
+            val countText = if (syncStatus.activeUploads > 0) " (${syncStatus.activeUploads})" else ""
+            "Offline • Saved on phone, waiting to upload$countText"
+        }
+        isOfflineState -> "Offline • Showing saved data"
+        syncStatus.isSlowUpload -> {
+            val countText = if (syncStatus.activeUploads > 0) " (${syncStatus.activeUploads})" else ""
+            "Slow internet • Uploading data$countText..."
+        }
+        syncStatus.isUploading -> "Uploading changes to cloud..."
+        syncStatus.lastError != null -> "Sync warning: ${syncStatus.lastError}"
+        else -> "Slow internet • Showing cached data"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(bgColor)
+            .testTag("sync_status_banner")
+    ) {
+        if (syncStatus.isUploading && syncStatus.isOnline) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = bgColor
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 @Composable
 fun FoodiSectionDivider(modifier: Modifier = Modifier) {
@@ -347,6 +432,7 @@ fun AccountSyncDialog(
     userEmail: String?,
     displayName: String?,
     themeMode: ThemeMode,
+    syncStatus: SyncStatus? = null,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onDismiss: () -> Unit,
     onSignOut: () -> Unit
@@ -422,8 +508,34 @@ fun AccountSyncDialog(
                     }
                 }
 
+                val syncBg = when {
+                    syncStatus == null || (!syncStatus.shouldShowBanner) -> semanticColors.emeraldSoft
+                    !syncStatus.isOnline -> semanticColors.cardElevated
+                    else -> semanticColors.peachSoft
+                }
+                val syncTint = when {
+                    syncStatus == null || (!syncStatus.shouldShowBanner) -> semanticColors.basePay
+                    !syncStatus.isOnline -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                val syncIcon = when {
+                    syncStatus == null -> Icons.Rounded.CloudDone
+                    !syncStatus.isOnline -> Icons.Rounded.WifiOff
+                    syncStatus.isUploading -> Icons.Rounded.CloudUpload
+                    syncStatus.isFromCache -> Icons.Rounded.CloudOff
+                    else -> Icons.Rounded.CloudDone
+                }
+                val syncLabel = when {
+                    syncStatus == null -> "Real-time Firestore sync active across your devices."
+                    !syncStatus.isOnline && syncStatus.isUploading -> "Offline. Changes are queued locally and will upload when internet returns."
+                    !syncStatus.isOnline -> "Offline. Showing cached data saved on this phone."
+                    syncStatus.isSlowUpload -> "Slow internet detected. Uploading queued changes..."
+                    syncStatus.isUploading -> "Uploading your latest changes to the cloud..."
+                    syncStatus.isFromCache -> "Slow internet. Showing cached data until server responds."
+                    else -> "Real-time Firestore sync active across your devices."
+                }
                 Surface(
-                    color = semanticColors.emeraldSoft,
+                    color = syncBg,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -433,12 +545,12 @@ fun AccountSyncDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CloudDone,
+                            imageVector = syncIcon,
                             contentDescription = null,
-                            tint = semanticColors.basePay
+                            tint = syncTint
                         )
                         Text(
-                            text = "Real-time Firestore sync active across your devices.",
+                            text = syncLabel,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )

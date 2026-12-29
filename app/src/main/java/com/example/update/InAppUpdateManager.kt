@@ -82,7 +82,8 @@ sealed interface UpdateDialogState {
         val release: ReleaseUpdateInfo,
         val progressPercent: Int,
         val downloadedBytes: Long,
-        val totalBytes: Long
+        val totalBytes: Long,
+        val isSlowConnection: Boolean = false
     ) : UpdateDialogState
     data class NeedsInstallPermission(
         val release: ReleaseUpdateInfo,
@@ -138,15 +139,23 @@ class InAppUpdateManager(
             val totalBytes = connection.contentLengthLong
             var downloaded = 0L
             var lastReportedPercent = 0
+            var lastReportedSlow = false
+            val downloadStartNs = System.nanoTime()
 
             connection.inputStream.use { input ->
                 FileOutputStream(tempFile).use { output ->
                     val buffer = ByteArray(8192)
                     while (true) {
+                        val readStartNs = System.nanoTime()
                         val read = input.read(buffer)
                         if (read == -1) break
+                        val readElapsedMs = (System.nanoTime() - readStartNs) / 1_000_000L
                         output.write(buffer, 0, read)
                         downloaded += read
+
+                        val totalElapsedMs = (System.nanoTime() - downloadStartNs) / 1_000_000L
+                        val avgBps = if (totalElapsedMs > 1500L) (downloaded * 1000L) / totalElapsedMs else Long.MAX_VALUE
+                        val isSlow = readElapsedMs >= 2_500L || avgBps < 35_000L
 
                         val percent = if (totalBytes > 0L) {
                             ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
@@ -154,13 +163,15 @@ class InAppUpdateManager(
                             // Smooth bounded indeterminate feedback until server sends total or EOF
                             ((downloaded / 102_400L).toInt() * 5).coerceIn(5, 95)
                         }
-                        if (percent != lastReportedPercent) {
+                        if (percent != lastReportedPercent || isSlow != lastReportedSlow) {
                             lastReportedPercent = percent
+                            lastReportedSlow = isSlow
                             _state.value = UpdateDialogState.Downloading(
                                 release = release,
                                 progressPercent = percent,
                                 downloadedBytes = downloaded,
-                                totalBytes = totalBytes
+                                totalBytes = totalBytes,
+                                isSlowConnection = isSlow
                             )
                         }
                     }
@@ -253,8 +264,8 @@ class InAppUpdateManager(
             val url = URL(LATEST_RELEASE_API_URL)
             connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
+                connectTimeout = 7_000
+                readTimeout = 8_000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "ShiftPulse-Android/$currentVersionName")
             }
@@ -569,6 +580,13 @@ fun InAppUpdateCoordinator() {
                                 text = "${current.progressPercent}%",
                                 style = TabularSmallStyle,
                                 fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (current.isSlowConnection) {
+                            Text(
+                                text = "Slow internet — still downloading...",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }

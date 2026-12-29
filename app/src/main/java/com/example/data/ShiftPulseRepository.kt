@@ -8,10 +8,9 @@ import com.example.model.DeliveryPlatform
 import com.example.model.FoodiDailyQuestSpec
 import com.example.model.LentRecord
 import com.example.model.QuestBonus
-import com.example.model.ShiftCashLog
-import com.example.model.ShiftExpense
 import com.example.model.ShiftRecord
 import com.example.model.VaultTransaction
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -19,26 +18,119 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.PersistentCacheSettings
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 class ShiftPulseRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
+        createConfiguredFirestore(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    private val streamFromCache = ConcurrentHashMap<String, Boolean>()
+    private val streamPendingWrites = ConcurrentHashMap<String, Boolean>()
+    private val activeUploadsCounter = AtomicInteger(0)
+    private val slowUploadsCounter = AtomicInteger(0)
+
+    private val _syncStatus = MutableStateFlow(SyncStatus())
+    val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
+
+    private fun refreshSyncStatus(lastError: String? = _syncStatus.value.lastError) {
+        val fromCache = streamFromCache.values.any { it }
+        val pendingWrites = streamPendingWrites.values.any { it }
+        val uploads = activeUploadsCounter.get().coerceAtLeast(0)
+        val slowUploads = slowUploadsCounter.get().coerceAtLeast(0)
+        _syncStatus.update { current ->
+            val next = current.copy(
+                isFromCache = fromCache,
+                hasPendingWrites = pendingWrites,
+                activeUploads = uploads,
+                isSlowUpload = slowUploads > 0,
+                lastError = lastError
+            )
+            if (next == current) current else next
+        }
+    }
+
+    private fun updateStreamMetadata(key: String, fromCache: Boolean, pendingWrites: Boolean) {
+        streamFromCache[key] = fromCache
+        streamPendingWrites[key] = pendingWrites
+        refreshSyncStatus(lastError = if (!fromCache && !pendingWrites) null else _syncStatus.value.lastError)
+    }
+
+    /**
+     * Executes a Firestore write task so the UI never freezes on slow/offline networks.
+     * Local persistence updates snapshot listeners immediately; if the server has not ACKed
+     * within [SLOW_WRITE_THRESHOLD_MS], this returns [WriteOutcome.QUEUED_SLOW_NETWORK] while
+     * keeping upload tracking active until the server confirms or fails.
+     */
+    private suspend fun awaitWriteResilient(
+        task: Task<*>,
+        operationType: OperationType,
+        path: String
+    ): WriteOutcome {
+        activeUploadsCounter.incrementAndGet()
+        refreshSyncStatus(lastError = null)
+
+        var countedSlow = false
+        task.addOnCompleteListener { completed ->
+            activeUploadsCounter.decrementAndGet()
+            if (countedSlow) {
+                slowUploadsCounter.decrementAndGet()
+                countedSlow = false
+            }
+            if (completed.isSuccessful) {
+                refreshSyncStatus(lastError = null)
+            } else {
+                val err = completed.exception
+                if (err != null) {
+                    handleFirestoreError(err, operationType, path)
+                }
+                refreshSyncStatus(
+                    lastError = err?.localizedMessage ?: "Upload failed — check internet"
+                )
+            }
+        }
+
+        val completedQuickly = withTimeoutOrNull(SLOW_WRITE_THRESHOLD_MS) {
+            task.await()
+            true
+        }
+
+        return if (completedQuickly == true) {
+            WriteOutcome.SYNCED
+        } else {
+            if (!task.isComplete) {
+                countedSlow = true
+                slowUploadsCounter.incrementAndGet()
+                refreshSyncStatus(lastError = null)
+            }
+            WriteOutcome.QUEUED_SLOW_NETWORK
+        }
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -49,15 +141,27 @@ class ShiftPulseRepository(
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
         val path = "users/$uid/shifts"
+        var lastParsed: List<ShiftRecord>? = null
         emitAll(
             db.collection("users").document(uid).collection("shifts")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
+                .snapshots(MetadataChanges.INCLUDE)
+                .mapNotNull { snapshot ->
+                    updateStreamMetadata(
+                        key = "shifts",
+                        fromCache = snapshot.metadata.isFromCache,
+                        pendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
+                    if (lastParsed != null && snapshot.documentChanges.isEmpty()) {
+                        return@mapNotNull null
+                    }
+                    val parsed = snapshot.toObjects(
                         ShiftRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.startedAtMillis }
+                    lastParsed = parsed
+                    parsed
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     logStreamErrorIfActive(error, uid, path)
@@ -70,15 +174,27 @@ class ShiftPulseRepository(
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
         val path = "users/$uid/orders"
+        var lastParsed: List<DeliveryOrder>? = null
         emitAll(
             db.collection("users").document(uid).collection("orders")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
+                .snapshots(MetadataChanges.INCLUDE)
+                .mapNotNull { snapshot ->
+                    updateStreamMetadata(
+                        key = "orders",
+                        fromCache = snapshot.metadata.isFromCache,
+                        pendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
+                    if (lastParsed != null && snapshot.documentChanges.isEmpty()) {
+                        return@mapNotNull null
+                    }
+                    val parsed = snapshot.toObjects(
                         DeliveryOrder::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.completedAtMillis }
+                    lastParsed = parsed
+                    parsed
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     logStreamErrorIfActive(error, uid, path)
@@ -91,18 +207,30 @@ class ShiftPulseRepository(
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
         val path = "users/$uid/quests"
+        var lastParsed: List<QuestBonus>? = null
         emitAll(
             db.collection("users").document(uid).collection("quests")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
+                .snapshots(MetadataChanges.INCLUDE)
+                .mapNotNull { snapshot ->
+                    updateStreamMetadata(
+                        key = "quests",
+                        fromCache = snapshot.metadata.isFromCache,
+                        pendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
+                    if (lastParsed != null && snapshot.documentChanges.isEmpty()) {
+                        return@mapNotNull null
+                    }
+                    val parsed = snapshot.toObjects(
                         QuestBonus::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedWith(
                         compareBy<QuestBonus> { it.status == QuestBonus.STATUS_CLAIMED }
                             .thenByDescending { it.earnedAtMillis ?: it.createdAt?.toDate()?.time ?: 0L }
                     )
+                    lastParsed = parsed
+                    parsed
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     logStreamErrorIfActive(error, uid, path)
@@ -118,8 +246,13 @@ class ShiftPulseRepository(
         emitAll(
             db.collection("users").document(uid).collection("questSettings")
                 .document("foodi_daily")
-                .snapshots()
-                .map { doc ->
+                .snapshots(MetadataChanges.INCLUDE)
+                .mapNotNull { doc ->
+                    updateStreamMetadata(
+                        key = "questSettings",
+                        fromCache = doc.metadata.isFromCache,
+                        pendingWrites = doc.metadata.hasPendingWrites()
+                    )
                     if (!doc.exists()) {
                         FoodiDailyQuestSpec.DEFAULT_TIERS
                     } else {
@@ -133,6 +266,7 @@ class ShiftPulseRepository(
                         FoodiDailyQuestSpec.normalizeTiers(parsed)
                     }
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     logStreamErrorIfActive(error, uid, path)
@@ -149,10 +283,11 @@ class ShiftPulseRepository(
         val exceptionToLog = firestoreError ?: (error as? Exception)
         if (exceptionToLog != null && auth.currentUser?.uid == uid) {
             handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+            refreshSyncStatus(lastError = exceptionToLog.localizedMessage ?: "Sync error")
         }
     }
 
-    suspend fun saveDailyQuestTiers(tiers: List<DailyQuestTier>): Result<Unit> {
+    suspend fun saveDailyQuestTiers(tiers: List<DailyQuestTier>): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/questSettings/foodi_daily"
         return try {
             val uid = requireUserId()
@@ -170,8 +305,8 @@ class ShiftPulseRepository(
                 },
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
-            Result.success(Unit)
+            val outcome = awaitWriteResilient(docRef.set(payload), OperationType.WRITE, docPath)
+            Result.success(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -183,8 +318,9 @@ class ShiftPulseRepository(
     suspend fun setDailyQuestDrops(
         dayMillis: Long,
         drops: Int,
-        tiers: List<DailyQuestTier>
-    ): Result<Unit> {
+        tiers: List<DailyQuestTier>,
+        existingQuest: QuestBonus? = null
+    ): Result<WriteOutcome> {
         val dayKey = FoodiDailyQuestSpec.dayKeyForMillis(dayMillis)
         val docId = FoodiDailyQuestSpec.dailyDocId(dayKey)
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/quests/$docId"
@@ -200,43 +336,40 @@ class ShiftPulseRepository(
             val dayStart = FoodiDailyQuestSpec.dayStartMillis(dayMillis)
             val earnedMillis = FoodiDailyQuestSpec.clampTimestampToDay(System.currentTimeMillis(), dayStart)
 
-            db.runTransaction { tx ->
-                val snap = tx.get(questRef)
-                if (snap.exists()) {
-                    val updates = mutableMapOf<String, Any>(
-                        "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
-                        "platform" to DeliveryPlatform.FOODI.displayName,
-                        "questType" to QuestBonus.TYPE_DAILY_LADDER,
-                        "dayKey" to dayKey,
-                        "targetDeliveries" to eval.nextTargetDrops.toLong(),
-                        "completedDeliveries" to safeDrops.toLong(),
-                        "bonusAmountCents" to eval.unlockedBonusCents,
-                        "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
-                        "earnedAtMillis" to if (isUnlocked) earnedMillis else FieldValue.delete(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    tx.update(questRef, updates)
-                } else {
-                    val payload = mutableMapOf<String, Any>(
-                        "userId" to uid,
-                        "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
-                        "platform" to DeliveryPlatform.FOODI.displayName,
-                        "questType" to QuestBonus.TYPE_DAILY_LADDER,
-                        "dayKey" to dayKey,
-                        "targetDeliveries" to eval.nextTargetDrops.toLong(),
-                        "completedDeliveries" to safeDrops.toLong(),
-                        "bonusAmountCents" to eval.unlockedBonusCents,
-                        "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    if (isUnlocked) {
-                        payload["earnedAtMillis"] = earnedMillis
-                    }
-                    tx.set(questRef, payload)
+            val task = if (existingQuest != null) {
+                val updates = mutableMapOf<String, Any>(
+                    "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
+                    "platform" to DeliveryPlatform.FOODI.displayName,
+                    "questType" to QuestBonus.TYPE_DAILY_LADDER,
+                    "dayKey" to dayKey,
+                    "targetDeliveries" to eval.nextTargetDrops.toLong(),
+                    "completedDeliveries" to safeDrops.toLong(),
+                    "bonusAmountCents" to eval.unlockedBonusCents,
+                    "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
+                    "earnedAtMillis" to if (isUnlocked) earnedMillis else FieldValue.delete(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                questRef.update(updates)
+            } else {
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
+                    "platform" to DeliveryPlatform.FOODI.displayName,
+                    "questType" to QuestBonus.TYPE_DAILY_LADDER,
+                    "dayKey" to dayKey,
+                    "targetDeliveries" to eval.nextTargetDrops.toLong(),
+                    "completedDeliveries" to safeDrops.toLong(),
+                    "bonusAmountCents" to eval.unlockedBonusCents,
+                    "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (isUnlocked) {
+                    payload["earnedAtMillis"] = earnedMillis
                 }
-            }.await()
-            Result.success(Unit)
+                questRef.set(payload)
+            }
+            Result.success(awaitWriteResilient(task, OperationType.WRITE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -248,35 +381,27 @@ class ShiftPulseRepository(
     suspend fun startShift(
         platform: String,
         startedAtMillis: Long,
-        notes: String,
-        openingCashCents: Long = 0L
-    ): Result<String> {
+        notes: String
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts"
         return try {
             val uid = requireUserId()
             val cleanPlatform = platform.trim().take(40).ifEmpty { DeliveryPlatform.FOODI.displayName }
             val cleanNotes = notes.trim().take(200)
             require(startedAtMillis in 1L..4102444800000L) { "Invalid shift start time" }
-            val safeOpening = openingCashCents.coerceIn(0L, 100_000_000L)
 
             val docRef = db.collection("users").document(uid).collection("shifts").document()
             docPath = docRef.path
-            val payload = mutableMapOf<String, Any>(
+            val payload = mapOf<String, Any>(
                 "userId" to uid,
                 "platform" to cleanPlatform,
                 "startedAtMillis" to startedAtMillis,
                 "status" to ShiftRecord.STATUS_ACTIVE,
                 "notes" to cleanNotes,
-                "openingCashCents" to safeOpening,
-                "codCollectedCents" to 0L,
-                "instantCashCents" to 0L,
-                "codDepositedCents" to 0L,
-                "totalExpensesCents" to 0L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
-            Result.success(docRef.id)
+            Result.success(awaitWriteResilient(docRef.set(payload), OperationType.CREATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -289,9 +414,8 @@ class ShiftPulseRepository(
         platform: String,
         startedAtMillis: Long,
         endedAtMillis: Long,
-        notes: String,
-        openingCashCents: Long = 0L
-    ): Result<String> {
+        notes: String
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts"
         return try {
             val uid = requireUserId()
@@ -299,23 +423,20 @@ class ShiftPulseRepository(
             val cleanNotes = notes.trim().take(200)
             require(startedAtMillis in 1L..4102444800000L) { "Invalid shift start time" }
             require(endedAtMillis in startedAtMillis..4102444800000L) { "End time must be after start time" }
-            val safeOpening = openingCashCents.coerceIn(0L, 100_000_000L)
 
             val docRef = db.collection("users").document(uid).collection("shifts").document()
             docPath = docRef.path
-            val payload = mutableMapOf<String, Any>(
+            val payload = mapOf<String, Any>(
                 "userId" to uid,
                 "platform" to cleanPlatform,
                 "startedAtMillis" to startedAtMillis,
                 "endedAtMillis" to endedAtMillis,
                 "status" to ShiftRecord.STATUS_COMPLETED,
                 "notes" to cleanNotes,
-                "openingCashCents" to safeOpening,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
-            Result.success(docRef.id)
+            Result.success(awaitWriteResilient(docRef.set(payload), OperationType.CREATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -330,9 +451,8 @@ class ShiftPulseRepository(
         startedAtMillis: Long,
         endedAtMillis: Long?,
         status: String,
-        notes: String,
-        openingCashCents: Long? = null
-    ): Result<Unit> {
+        notes: String
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {
             val uid = requireUserId()
@@ -347,9 +467,6 @@ class ShiftPulseRepository(
                 "notes" to cleanNotes,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (openingCashCents != null) {
-                updates["openingCashCents"] = openingCashCents.coerceIn(0L, 100_000_000L)
-            }
             if (status == ShiftRecord.STATUS_COMPLETED) {
                 val safeEnd = (endedAtMillis ?: startedAtMillis).coerceAtLeast(startedAtMillis)
                 updates["status"] = ShiftRecord.STATUS_COMPLETED
@@ -358,8 +475,7 @@ class ShiftPulseRepository(
 
             val docRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
             docPath = docRef.path
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -372,14 +488,8 @@ class ShiftPulseRepository(
         shiftId: String,
         startedAtMillis: Long,
         endedAtMillis: Long,
-        notes: String,
-        totalExpensesCents: Long = 0L,
-        codDepositedCents: Long = 0L,
-        netTakeHomeProfitCents: Long = 0L,
-        actualCashInHandCents: Long? = null,
-        cashVarianceCents: Long? = null,
-        cashVarianceStatus: String = ""
-    ): Result<Unit> {
+        notes: String
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {
             val uid = requireUserId()
@@ -388,32 +498,13 @@ class ShiftPulseRepository(
             val cleanNotes = notes.trim().take(200)
             val docRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
             docPath = docRef.path
-            val updates = mutableMapOf<String, Any>(
+            val updates = mapOf<String, Any>(
                 "endedAtMillis" to safeEnd,
                 "status" to ShiftRecord.STATUS_COMPLETED,
                 "notes" to cleanNotes,
-                "totalExpensesCents" to totalExpensesCents.coerceIn(0L, 100_000_000L),
-                "codDepositedCents" to codDepositedCents.coerceIn(0L, 100_000_000L),
-                "netTakeHomeProfitCents" to netTakeHomeProfitCents.coerceIn(-100_000_000L, 100_000_000L),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (actualCashInHandCents != null) {
-                updates["actualCashInHandCents"] = actualCashInHandCents.coerceIn(0L, 100_000_000L)
-            }
-            if (cashVarianceCents != null && cashVarianceStatus in listOf(
-                    ShiftRecord.VARIANCE_BALANCED,
-                    ShiftRecord.VARIANCE_SURPLUS,
-                    ShiftRecord.VARIANCE_SHORT
-                )
-            ) {
-                updates["cashVarianceCents"] = cashVarianceCents.coerceIn(-100_000_000L, 100_000_000L)
-                updates["cashVarianceStatus"] = cashVarianceStatus
-            } else {
-                updates["cashVarianceCents"] = FieldValue.delete()
-                updates["cashVarianceStatus"] = ""
-            }
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -426,7 +517,7 @@ class ShiftPulseRepository(
         shiftId: String,
         activeShiftToEndFirst: ShiftRecord? = null,
         nowMillis: Long = System.currentTimeMillis()
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {
             val uid = requireUserId()
@@ -459,8 +550,7 @@ class ShiftPulseRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.commit().await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(batch.commit(), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -469,7 +559,7 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun deleteShiftWithOrders(shiftId: String, orderIds: List<String>): Result<Unit> {
+    suspend fun deleteShiftWithOrders(shiftId: String, orderIds: List<String>): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
         return try {
             val uid = requireUserId()
@@ -478,296 +568,18 @@ class ShiftPulseRepository(
             val shiftRef = userDoc.collection("shifts").document(shiftId)
             docPath = shiftRef.path
 
-            val expenseDocs = shiftRef.collection("expenses").get().await().documents
-            val cashLogDocs = shiftRef.collection("cashLogs").get().await().documents
-
             val batch = db.batch()
             orderIds.forEach { orderId ->
                 if (orderId.isNotBlank()) {
                     batch.delete(userDoc.collection("orders").document(orderId))
                 }
             }
-            expenseDocs.forEach { batch.delete(it.reference) }
-            cashLogDocs.forEach { batch.delete(it.reference) }
             batch.delete(shiftRef)
-            batch.commit().await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(batch.commit(), OperationType.DELETE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    fun observeShiftExpenses(userId: String, shiftId: String): Flow<List<ShiftExpense>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in user mismatch" }
-        require(shiftId.isNotBlank()) { "Shift ID required" }
-        val path = "users/$uid/shifts/$shiftId/expenses"
-        emitAll(
-            db.collection("users").document(uid)
-                .collection("shifts").document(shiftId)
-                .collection("expenses")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        ShiftExpense::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.occurredAtMillis }
-                }
-                .flowOn(Dispatchers.Default)
-                .catch { error ->
-                    logStreamErrorIfActive(error, uid, path)
-                    throw error
-                }
-        )
-    }
-
-    fun observeShiftCashLogs(userId: String, shiftId: String): Flow<List<ShiftCashLog>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in user mismatch" }
-        require(shiftId.isNotBlank()) { "Shift ID required" }
-        val path = "users/$uid/shifts/$shiftId/cashLogs"
-        emitAll(
-            db.collection("users").document(uid)
-                .collection("shifts").document(shiftId)
-                .collection("cashLogs")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        ShiftCashLog::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.occurredAtMillis }
-                }
-                .flowOn(Dispatchers.Default)
-                .catch { error ->
-                    logStreamErrorIfActive(error, uid, path)
-                    throw error
-                }
-        )
-    }
-
-    suspend fun addShiftExpense(
-        shiftId: String,
-        category: String,
-        amountCents: Long,
-        note: String,
-        occurredAtMillis: Long = System.currentTimeMillis()
-    ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/expenses"
-        return try {
-            val uid = requireUserId()
-            require(shiftId.isNotBlank()) { "Shift ID required" }
-            val cleanCategory = category.trim().take(40).ifEmpty { "Misc" }
-            val cleanNote = note.trim().take(160)
-            require(amountCents in 1L..100_000_000L) { "Expense must be greater than ৳0" }
-            val safeTime = occurredAtMillis.coerceIn(1L, 4102444800000L)
-
-            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
-            val expRef = shiftRef.collection("expenses").document()
-            docPath = expRef.path
-
-            val payload = mapOf(
-                "userId" to uid,
-                "shiftId" to shiftId,
-                "category" to cleanCategory,
-                "amountCents" to amountCents,
-                "note" to cleanNote,
-                "occurredAtMillis" to safeTime,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            db.runTransaction { tx ->
-                val shiftSnap = tx.get(shiftRef)
-                val prevTotal = (shiftSnap.getLong("totalExpensesCents") ?: 0L).coerceAtLeast(0L)
-                tx.set(expRef, payload)
-                tx.update(
-                    shiftRef,
-                    mapOf(
-                        "totalExpensesCents" to (prevTotal + amountCents).coerceIn(0L, 100_000_000L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }.await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteShiftExpense(shiftId: String, expense: ShiftExpense): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/expenses/${expense.id}"
-        return try {
-            val uid = requireUserId()
-            require(shiftId.isNotBlank() && expense.id.isNotBlank()) { "Expense ID required" }
-            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
-            val expRef = shiftRef.collection("expenses").document(expense.id)
-            docPath = expRef.path
-
-            db.runTransaction { tx ->
-                val shiftSnap = tx.get(shiftRef)
-                val expSnap = tx.get(expRef)
-                if (expSnap.exists()) {
-                    val amt = (expSnap.getLong("amountCents") ?: expense.amountCents).coerceAtLeast(0L)
-                    val prevTotal = (shiftSnap.getLong("totalExpensesCents") ?: 0L).coerceAtLeast(0L)
-                    tx.delete(expRef)
-                    tx.update(
-                        shiftRef,
-                        mapOf(
-                            "totalExpensesCents" to (prevTotal - amt).coerceAtLeast(0L),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }.await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun addShiftCashLog(
-        shiftId: String,
-        type: String,
-        channel: String,
-        amountCents: Long,
-        note: String,
-        occurredAtMillis: Long = System.currentTimeMillis()
-    ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/cashLogs"
-        return try {
-            val uid = requireUserId()
-            require(shiftId.isNotBlank()) { "Shift ID required" }
-            require(
-                type in listOf(
-                    ShiftCashLog.TYPE_COD_COLLECTED,
-                    ShiftCashLog.TYPE_INSTANT_CASH,
-                    ShiftCashLog.TYPE_COD_DEPOSIT
-                )
-            ) { "Invalid cash log type" }
-            val cleanChannel = channel.trim().take(40).ifEmpty { ShiftCashLog.CHANNEL_BKASH }
-            val cleanNote = note.trim().take(160)
-            require(amountCents in 1L..100_000_000L) { "Amount must be greater than ৳0" }
-            val safeTime = occurredAtMillis.coerceIn(1L, 4102444800000L)
-
-            val fieldName = when (type) {
-                ShiftCashLog.TYPE_COD_COLLECTED -> "codCollectedCents"
-                ShiftCashLog.TYPE_INSTANT_CASH -> "instantCashCents"
-                else -> "codDepositedCents"
-            }
-
-            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
-            val logRef = shiftRef.collection("cashLogs").document()
-            docPath = logRef.path
-
-            val payload = mapOf(
-                "userId" to uid,
-                "shiftId" to shiftId,
-                "type" to type,
-                "channel" to cleanChannel,
-                "amountCents" to amountCents,
-                "note" to cleanNote,
-                "occurredAtMillis" to safeTime,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            db.runTransaction { tx ->
-                val shiftSnap = tx.get(shiftRef)
-                val prevTotal = (shiftSnap.getLong(fieldName) ?: 0L).coerceAtLeast(0L)
-                tx.set(logRef, payload)
-                tx.update(
-                    shiftRef,
-                    mapOf(
-                        fieldName to (prevTotal + amountCents).coerceIn(0L, 100_000_000L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }.await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun deleteShiftCashLog(shiftId: String, log: ShiftCashLog): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId/cashLogs/${log.id}"
-        return try {
-            val uid = requireUserId()
-            require(shiftId.isNotBlank() && log.id.isNotBlank()) { "Cash log ID required" }
-            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
-            val logRef = shiftRef.collection("cashLogs").document(log.id)
-            docPath = logRef.path
-
-            db.runTransaction { tx ->
-                val shiftSnap = tx.get(shiftRef)
-                val logSnap = tx.get(logRef)
-                if (logSnap.exists()) {
-                    val existingType = logSnap.getString("type") ?: log.type
-                    val fieldName = when (existingType) {
-                        ShiftCashLog.TYPE_COD_COLLECTED -> "codCollectedCents"
-                        ShiftCashLog.TYPE_INSTANT_CASH -> "instantCashCents"
-                        else -> "codDepositedCents"
-                    }
-                    val amt = (logSnap.getLong("amountCents") ?: log.amountCents).coerceAtLeast(0L)
-                    val prevTotal = (shiftSnap.getLong(fieldName) ?: 0L).coerceAtLeast(0L)
-                    tx.delete(logRef)
-                    tx.update(
-                        shiftRef,
-                        mapOf(
-                            fieldName to (prevTotal - amt).coerceAtLeast(0L),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                }
-            }.await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun saveShiftPocketCheck(
-        shiftId: String,
-        actualCashInHandCents: Long,
-        expectedCashInHandCents: Long,
-        netTakeHomeProfitCents: Long
-    ): Result<Unit> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/shifts/$shiftId"
-        return try {
-            val uid = requireUserId()
-            require(shiftId.isNotBlank()) { "Shift ID required" }
-            val safeActual = actualCashInHandCents.coerceIn(0L, 100_000_000L)
-            val variance = (safeActual - expectedCashInHandCents).coerceIn(-100_000_000L, 100_000_000L)
-            val status = ShiftRecord.varianceStatusFor(variance)
-            val shiftRef = db.collection("users").document(uid).collection("shifts").document(shiftId)
-            docPath = shiftRef.path
-            shiftRef.update(
-                mapOf(
-                    "actualCashInHandCents" to safeActual,
-                    "cashVarianceCents" to variance,
-                    "cashVarianceStatus" to status,
-                    "netTakeHomeProfitCents" to netTakeHomeProfitCents.coerceIn(-100_000_000L, 100_000_000L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -781,8 +593,9 @@ class ShiftPulseRepository(
         completedAtMillis: Long,
         countTowardDailyQuest: Boolean,
         dailyQuestTiers: List<DailyQuestTier>,
+        existingDailyQuest: QuestBonus? = null,
         customQuestToIncrement: QuestBonus? = null
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/orders"
         return try {
             val uid = requireUserId()
@@ -809,65 +622,58 @@ class ShiftPulseRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
+            // Use offline-safe WriteBatch instead of runTransaction so orders save instantly on slow internet.
+            val batch = db.batch()
+            batch.set(orderRef, orderPayload)
+
             if (countTowardDailyQuest) {
                 val dayKey = FoodiDailyQuestSpec.dayKeyForMillis(completedAtMillis)
                 val dailyDocId = FoodiDailyQuestSpec.dailyDocId(dayKey)
                 val dailyRef = userDoc.collection("quests").document(dailyDocId)
                 val dayStart = FoodiDailyQuestSpec.dayStartMillis(completedAtMillis)
                 val earnedMillis = FoodiDailyQuestSpec.clampTimestampToDay(completedAtMillis, dayStart)
+                val prevDrops = (existingDailyQuest?.completedDeliveries ?: 0L).toInt()
+                val nextDrops = (prevDrops + 1).coerceIn(0, 1000)
+                val eval = FoodiDailyQuestSpec.evaluate(dailyQuestTiers, nextDrops)
+                val isUnlocked = eval.unlockedTier != null && eval.unlockedBonusCents > 0L
 
-                db.runTransaction { tx ->
-                    val existingSnap = tx.get(dailyRef)
-                    val prevDrops = if (existingSnap.exists()) {
-                        (existingSnap.getLong("completedDeliveries") ?: 0L).toInt()
-                    } else {
-                        0
+                if (existingDailyQuest != null) {
+                    val updates = mutableMapOf<String, Any>(
+                        "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
+                        "platform" to DeliveryPlatform.FOODI.displayName,
+                        "questType" to QuestBonus.TYPE_DAILY_LADDER,
+                        "dayKey" to dayKey,
+                        "targetDeliveries" to eval.nextTargetDrops.toLong(),
+                        "completedDeliveries" to nextDrops.toLong(),
+                        "bonusAmountCents" to eval.unlockedBonusCents,
+                        "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
+                        "earnedAtMillis" to if (isUnlocked) earnedMillis else FieldValue.delete(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.update(dailyRef, updates)
+                } else {
+                    val dailyPayload = mutableMapOf<String, Any>(
+                        "userId" to uid,
+                        "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
+                        "platform" to DeliveryPlatform.FOODI.displayName,
+                        "questType" to QuestBonus.TYPE_DAILY_LADDER,
+                        "dayKey" to dayKey,
+                        "targetDeliveries" to eval.nextTargetDrops.toLong(),
+                        "completedDeliveries" to nextDrops.toLong(),
+                        "bonusAmountCents" to eval.unlockedBonusCents,
+                        "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (isUnlocked) {
+                        dailyPayload["earnedAtMillis"] = earnedMillis
                     }
-                    val nextDrops = (prevDrops + 1).coerceIn(0, 1000)
-                    val eval = FoodiDailyQuestSpec.evaluate(dailyQuestTiers, nextDrops)
-                    val isUnlocked = eval.unlockedTier != null && eval.unlockedBonusCents > 0L
-
-                    tx.set(orderRef, orderPayload)
-                    if (existingSnap.exists()) {
-                        val updates = mutableMapOf<String, Any>(
-                            "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
-                            "platform" to DeliveryPlatform.FOODI.displayName,
-                            "questType" to QuestBonus.TYPE_DAILY_LADDER,
-                            "dayKey" to dayKey,
-                            "targetDeliveries" to eval.nextTargetDrops.toLong(),
-                            "completedDeliveries" to nextDrops.toLong(),
-                            "bonusAmountCents" to eval.unlockedBonusCents,
-                            "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
-                            "earnedAtMillis" to if (isUnlocked) earnedMillis else FieldValue.delete(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        tx.update(dailyRef, updates)
-                    } else {
-                        val dailyPayload = mutableMapOf<String, Any>(
-                            "userId" to uid,
-                            "title" to FoodiDailyQuestSpec.dailyQuestTitle(dayStart),
-                            "platform" to DeliveryPlatform.FOODI.displayName,
-                            "questType" to QuestBonus.TYPE_DAILY_LADDER,
-                            "dayKey" to dayKey,
-                            "targetDeliveries" to eval.nextTargetDrops.toLong(),
-                            "completedDeliveries" to nextDrops.toLong(),
-                            "bonusAmountCents" to eval.unlockedBonusCents,
-                            "status" to if (isUnlocked) QuestBonus.STATUS_CLAIMED else QuestBonus.STATUS_IN_PROGRESS,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                        if (isUnlocked) {
-                            dailyPayload["earnedAtMillis"] = earnedMillis
-                        }
-                        tx.set(dailyRef, dailyPayload)
-                    }
-                }.await()
+                    batch.set(dailyRef, dailyPayload)
+                }
             } else if (customQuestToIncrement != null &&
                 customQuestToIncrement.status == QuestBonus.STATUS_IN_PROGRESS &&
                 customQuestToIncrement.completedDeliveries < customQuestToIncrement.targetDeliveries
             ) {
-                val batch = db.batch()
-                batch.set(orderRef, orderPayload)
                 val nextCount = (customQuestToIncrement.completedDeliveries + 1L)
                     .coerceAtMost(customQuestToIncrement.targetDeliveries)
                 val questRef = userDoc.collection("quests").document(customQuestToIncrement.id)
@@ -880,11 +686,9 @@ class ShiftPulseRepository(
                     questUpdates["earnedAtMillis"] = completedAtMillis
                 }
                 batch.update(questRef, questUpdates)
-                batch.commit().await()
-            } else {
-                orderRef.set(orderPayload).await()
             }
-            Result.success(Unit)
+
+            Result.success(awaitWriteResilient(batch.commit(), OperationType.CREATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -901,7 +705,7 @@ class ShiftPulseRepository(
         basePayCents: Long,
         tipCents: Long,
         completedAtMillis: Long
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/orders/$orderId"
         return try {
             val uid = requireUserId()
@@ -916,7 +720,7 @@ class ShiftPulseRepository(
 
             val docRef = db.collection("users").document(uid).collection("orders").document(orderId)
             docPath = docRef.path
-            docRef.update(
+            val task = docRef.update(
                 mapOf(
                     "shiftId" to shiftId,
                     "platform" to cleanPlatform,
@@ -926,8 +730,8 @@ class ShiftPulseRepository(
                     "completedAtMillis" to completedAtMillis,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            Result.success(Unit)
+            )
+            Result.success(awaitWriteResilient(task, OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -936,15 +740,14 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun deleteOrder(orderId: String): Result<Unit> {
+    suspend fun deleteOrder(orderId: String): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/orders/$orderId"
         return try {
             val uid = requireUserId()
             require(orderId.isNotBlank()) { "Order ID required" }
             val docRef = db.collection("users").document(uid).collection("orders").document(orderId)
             docPath = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.delete(), OperationType.DELETE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -960,7 +763,7 @@ class ShiftPulseRepository(
         completedDeliveries: Long,
         bonusAmountCents: Long,
         earnedAtMillisIfClaimed: Long
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/quests"
         return try {
             val uid = requireUserId()
@@ -989,8 +792,7 @@ class ShiftPulseRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
 
-            docRef.set(payload).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.set(payload), OperationType.CREATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1007,7 +809,7 @@ class ShiftPulseRepository(
         completedDeliveries: Long,
         bonusAmountCents: Long,
         earnedAtMillis: Long
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/quests/$questId"
         return try {
             val uid = requireUserId()
@@ -1034,8 +836,7 @@ class ShiftPulseRepository(
                 "earnedAtMillis" to if (isClaimed) earnedAtMillis else FieldValue.delete(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1044,12 +845,12 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun incrementQuestDelivery(quest: QuestBonus, nowMillis: Long): Result<Unit> {
+    suspend fun incrementQuestDelivery(quest: QuestBonus, nowMillis: Long): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/quests/${quest.id}"
         return try {
             val uid = requireUserId()
             require(quest.id.isNotBlank()) { "Quest ID required" }
-            if (quest.status == QuestBonus.STATUS_CLAIMED) return Result.success(Unit)
+            if (quest.status == QuestBonus.STATUS_CLAIMED) return Result.success(WriteOutcome.SYNCED)
 
             val nextCount = (quest.completedDeliveries + 1L).coerceAtMost(quest.targetDeliveries)
             val reachedTarget = nextCount >= quest.targetDeliveries
@@ -1064,8 +865,7 @@ class ShiftPulseRepository(
                 updates["status"] = QuestBonus.STATUS_CLAIMED
                 updates["earnedAtMillis"] = nowMillis
             }
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1074,24 +874,24 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun claimQuest(quest: QuestBonus, earnedAtMillis: Long): Result<Unit> {
+    suspend fun claimQuest(quest: QuestBonus, earnedAtMillis: Long): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/quests/${quest.id}"
         return try {
             val uid = requireUserId()
             require(quest.id.isNotBlank()) { "Quest ID required" }
-            if (quest.status == QuestBonus.STATUS_CLAIMED) return Result.success(Unit)
+            if (quest.status == QuestBonus.STATUS_CLAIMED) return Result.success(WriteOutcome.SYNCED)
 
             val docRef = db.collection("users").document(uid).collection("quests").document(quest.id)
             docPath = docRef.path
-            docRef.update(
+            val task = docRef.update(
                 mapOf(
                     "completedDeliveries" to quest.targetDeliveries,
                     "status" to QuestBonus.STATUS_CLAIMED,
                     "earnedAtMillis" to earnedAtMillis,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            Result.success(Unit)
+            )
+            Result.success(awaitWriteResilient(task, OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1100,15 +900,14 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun deleteQuest(questId: String): Result<Unit> {
+    suspend fun deleteQuest(questId: String): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/quests/$questId"
         return try {
             val uid = requireUserId()
             require(questId.isNotBlank()) { "Quest ID required" }
             val docRef = db.collection("users").document(uid).collection("quests").document(questId)
             docPath = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.delete(), OperationType.DELETE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1121,15 +920,27 @@ class ShiftPulseRepository(
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
         val path = "users/$uid/vaultTransactions"
+        var lastParsed: List<VaultTransaction>? = null
         emitAll(
             db.collection("users").document(uid).collection("vaultTransactions")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
+                .snapshots(MetadataChanges.INCLUDE)
+                .mapNotNull { snapshot ->
+                    updateStreamMetadata(
+                        key = "vault",
+                        fromCache = snapshot.metadata.isFromCache,
+                        pendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
+                    if (lastParsed != null && snapshot.documentChanges.isEmpty()) {
+                        return@mapNotNull null
+                    }
+                    val parsed = snapshot.toObjects(
                         VaultTransaction::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.occurredAtMillis }
+                    lastParsed = parsed
+                    parsed
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     logStreamErrorIfActive(error, uid, path)
@@ -1147,7 +958,7 @@ class ShiftPulseRepository(
         expenseAmountCents: Long = 0L,
         expenseSummary: String = "",
         settledForDayKey: String = ""
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vaultTransactions"
         return try {
             val uid = requireUserId()
@@ -1179,8 +990,7 @@ class ShiftPulseRepository(
                 if (cleanExpenseSummary.isNotEmpty()) payload["expenseSummary"] = cleanExpenseSummary
                 if (cleanDayKey.isNotEmpty()) payload["settledForDayKey"] = cleanDayKey
             }
-            docRef.set(payload).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.set(payload), OperationType.CREATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1199,7 +1009,7 @@ class ShiftPulseRepository(
         expenseAmountCents: Long = 0L,
         expenseSummary: String = "",
         settledForDayKey: String = ""
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vaultTransactions/$transactionId"
         return try {
             val uid = requireUserId()
@@ -1230,8 +1040,7 @@ class ShiftPulseRepository(
                 "settledForDayKey" to if (isDeposit && cleanDayKey.isNotEmpty()) cleanDayKey else FieldValue.delete(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1240,7 +1049,7 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun deleteVaultTransaction(transactionId: String): Result<Unit> {
+    suspend fun deleteVaultTransaction(transactionId: String): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/vaultTransactions/$transactionId"
         return try {
             val uid = requireUserId()
@@ -1248,8 +1057,7 @@ class ShiftPulseRepository(
             val docRef = db.collection("users").document(uid)
                 .collection("vaultTransactions").document(transactionId)
             docPath = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.delete(), OperationType.DELETE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1262,11 +1070,20 @@ class ShiftPulseRepository(
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch" }
         val path = "users/$uid/lentRecords"
+        var lastParsed: List<LentRecord>? = null
         emitAll(
             db.collection("users").document(uid).collection("lentRecords")
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
+                .snapshots(MetadataChanges.INCLUDE)
+                .mapNotNull { snapshot ->
+                    updateStreamMetadata(
+                        key = "lent",
+                        fromCache = snapshot.metadata.isFromCache,
+                        pendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
+                    if (lastParsed != null && snapshot.documentChanges.isEmpty()) {
+                        return@mapNotNull null
+                    }
+                    val parsed = snapshot.toObjects(
                         LentRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedWith(
@@ -1274,7 +1091,10 @@ class ShiftPulseRepository(
                             .thenBy { if (it.isReturnedEntry()) -(it.returnedAtMillis ?: it.lentAtMillis) else it.dueBackAtMillis }
                             .thenByDescending { it.lentAtMillis }
                     )
+                    lastParsed = parsed
+                    parsed
                 }
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .catch { error ->
                     logStreamErrorIfActive(error, uid, path)
@@ -1291,7 +1111,7 @@ class ShiftPulseRepository(
         lentAtMillis: Long,
         dueBackAtMillis: Long,
         note: String
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords"
         return try {
             val uid = requireUserId()
@@ -1322,8 +1142,7 @@ class ShiftPulseRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
 
-            docRef.set(payload).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.set(payload), OperationType.CREATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1342,7 +1161,7 @@ class ShiftPulseRepository(
         dueBackAtMillis: Long,
         returnedAtMillisIfReturned: Long,
         note: String
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords/$lentId"
         return try {
             val uid = requireUserId()
@@ -1372,8 +1191,7 @@ class ShiftPulseRepository(
                 "note" to cleanNote,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1386,7 +1204,7 @@ class ShiftPulseRepository(
         record: LentRecord,
         additionalRepaidCents: Long,
         occurredAtMillis: Long
-    ): Result<Unit> {
+    ): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords/${record.id}"
         return try {
             val uid = requireUserId()
@@ -1408,8 +1226,7 @@ class ShiftPulseRepository(
             } else {
                 updates["returnedAtMillis"] = FieldValue.delete()
             }
-            docRef.update(updates).await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.update(updates), OperationType.UPDATE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1418,20 +1235,39 @@ class ShiftPulseRepository(
         }
     }
 
-    suspend fun deleteLentRecord(lentId: String): Result<Unit> {
+    suspend fun deleteLentRecord(lentId: String): Result<WriteOutcome> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/lentRecords/$lentId"
         return try {
             val uid = requireUserId()
             require(lentId.isNotBlank()) { "Lent record ID required" }
             val docRef = db.collection("users").document(uid).collection("lentRecords").document(lentId)
             docPath = docRef.path
-            docRef.delete().await()
-            Result.success(Unit)
+            Result.success(awaitWriteResilient(docRef.delete(), OperationType.DELETE, docPath))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
+        }
+    }
+
+    companion object {
+        private const val SLOW_WRITE_THRESHOLD_MS = 2_500L
+        private const val LOW_RAM_CACHE_SIZE_BYTES = 40L * 1024L * 1024L
+
+        fun createConfiguredFirestore(databaseId: String): FirebaseFirestore {
+            val db = FirebaseFirestore.getInstance(databaseId)
+            runCatching {
+                val settings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(
+                        PersistentCacheSettings.newBuilder()
+                            .setSizeBytes(LOW_RAM_CACHE_SIZE_BYTES)
+                            .build()
+                    )
+                    .build()
+                db.firestoreSettings = settings
+            }
+            return db
         }
     }
 }
