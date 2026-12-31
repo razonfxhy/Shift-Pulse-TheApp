@@ -1,9 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,7 +52,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +68,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -97,6 +91,7 @@ import com.example.model.VaultLedgerEntryMeta
 import com.example.model.VaultTransaction
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
+import com.example.ui.components.StaticProgressBar
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularHeroNumberStyle
 import com.example.ui.theme.TabularSmallStyle
@@ -205,24 +200,14 @@ fun ReserveScreen(
                 .fillMaxSize(),
             contentPadding = PaddingValues(bottom = 14.dp)
         ) {
-            // 1. Overlapping Foodi Burnt-Orange Gradient Header + Floating Balance & Morning Settle Card
+            // 1. Overlapping Foodi Burnt-Orange Solid Header + Floating Balance & Morning Settle Card
             item(key = "wallet_hero_header", contentType = "hero_card") {
-                val primaryColor = MaterialTheme.colorScheme.primary
-                val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            semanticColors.headerOrangeDeep,
-                            primaryColor
-                        )
-                    )
-                }
-
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(126.dp)
-                            .background(headerBrush)
+                            .background(semanticColors.headerOrangeDeep)
                     )
 
                     Card(
@@ -237,8 +222,7 @@ fun ReserveScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp)
-                                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                                .padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -255,7 +239,7 @@ fun ReserveScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                AnimatedVisibility(visible = vault.todayStoredCents > 0L) {
+                                if (vault.todayStoredCents > 0L) {
                                     Surface(
                                         color = semanticColors.emeraldSoft,
                                         shape = RoundedCornerShape(10.dp)
@@ -290,7 +274,7 @@ fun ReserveScreen(
                                     modifier = Modifier
                                         .clickable {
                                             activeSection = WalletSectionTab.LENT
-                                            scope.launch { listState.animateScrollToItem(4) }
+                                            scope.launch { listState.scrollToItem(4) }
                                         }
                                         .testTag("vault_pending_lent_pill")
                                 ) {
@@ -314,14 +298,12 @@ fun ReserveScreen(
                                 }
                             }
 
-                            LinearProgressIndicator(
-                                progress = { retainedFraction },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
+                            StaticProgressBar(
+                                progress = retainedFraction,
                                 color = MaterialTheme.colorScheme.primary,
-                                trackColor = semanticColors.subtleBorder
+                                trackColor = semanticColors.subtleBorder,
+                                height = 5.dp,
+                                modifier = Modifier.fillMaxWidth()
                             )
 
                             // Clear reserve deduction breakdown
@@ -419,7 +401,7 @@ fun ReserveScreen(
                         onClick = {
                             activeSection = WalletSectionTab.LEDGER
                             activeFilter = ReserveFilter.STORED
-                            scope.launch { listState.animateScrollToItem(4) }
+                            scope.launch { listState.scrollToItem(4) }
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -439,7 +421,7 @@ fun ReserveScreen(
                         },
                         onClick = {
                             activeSection = WalletSectionTab.LENT
-                            scope.launch { listState.animateScrollToItem(4) }
+                            scope.launch { listState.scrollToItem(4) }
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -657,8 +639,7 @@ fun ReserveScreen(
                                 tx = tx,
                                 ledgerMeta = vault.ledgerMetaByTxId[tx.id],
                                 onEdit = { onEditVaultTransaction(tx) },
-                                onDelete = { pendingDeleteTarget = tx },
-                                modifier = Modifier.animateItem()
+                                onDelete = { pendingDeleteTarget = tx }
                             )
                         }
                     }
@@ -695,8 +676,7 @@ fun ReserveScreen(
                                 nowMillis = nowMillis,
                                 onGotBackClick = { onRepayLentRecord(record) },
                                 onEdit = { onEditLentRecord(record) },
-                                onDelete = { pendingDeleteLentTarget = record },
-                                modifier = Modifier.animateItem()
+                                onDelete = { pendingDeleteLentTarget = record }
                             )
                         }
                     }
@@ -842,8 +822,7 @@ private fun IncomeVsStoredComparisonCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
-                .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -939,14 +918,12 @@ private fun IncomeVsStoredComparisonCard(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        LinearProgressIndicator(
-                            progress = { incomeFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)),
+                        StaticProgressBar(
+                            progress = incomeFraction,
                             color = MaterialTheme.colorScheme.primary,
-                            trackColor = semanticColors.subtleBorder
+                            trackColor = semanticColors.subtleBorder,
+                            height = 4.dp,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -970,14 +947,12 @@ private fun IncomeVsStoredComparisonCard(
                             fontWeight = FontWeight.Bold,
                             color = semanticColors.basePay
                         )
-                        LinearProgressIndicator(
-                            progress = { storedFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp)),
+                        StaticProgressBar(
+                            progress = storedFraction,
                             color = semanticColors.basePay,
-                            trackColor = semanticColors.subtleBorder
+                            trackColor = semanticColors.subtleBorder,
+                            height = 4.dp,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -1229,14 +1204,12 @@ private fun LentRecordCard(
 
             if (record.returnedAmountCents > 0L && !isReturned) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LinearProgressIndicator(
-                        progress = { repaidFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
+                    StaticProgressBar(
+                        progress = repaidFraction,
                         color = semanticColors.basePay,
-                        trackColor = semanticColors.subtleBorder
+                        trackColor = semanticColors.subtleBorder,
+                        height = 5.dp,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),

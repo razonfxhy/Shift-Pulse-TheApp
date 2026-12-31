@@ -1,11 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,7 +34,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,8 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -75,6 +67,7 @@ import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
 import com.example.ui.components.KpiTile
 import com.example.ui.components.PlatformBadge
+import com.example.ui.components.StaticProgressBar
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularHeroNumberStyle
 import com.example.ui.theme.TabularMetricStyle
@@ -152,14 +145,8 @@ fun DashboardScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val lifetimeBg by animateColorAsState(
-                            targetValue = if (isLifetime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft,
-                            label = "lifetime_bg"
-                        )
-                        val specificBg by animateColorAsState(
-                            targetValue = if (!isLifetime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft,
-                            label = "specific_bg"
-                        )
+                        val lifetimeBg = if (isLifetime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft
+                        val specificBg = if (!isLifetime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft
                         Button(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -590,12 +577,7 @@ private fun FoodiOrangeBarChartSection(
             points.forEachIndexed { idx, point ->
                 val isSelected = idx == selectedIndex
                 val fraction = (point.totalCents.toFloat() / maxTotalCents.toFloat()).coerceIn(0f, 1f)
-                val animatedFraction by animateFloatAsState(
-                    targetValue = fraction,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "bar_height_$idx"
-                )
-                val barHeightDp = (118.dp * animatedFraction).coerceAtLeast(if (point.totalCents > 0) 14.dp else 6.dp)
+                val barHeightDp = (118.dp * fraction).coerceAtLeast(if (point.totalCents > 0) 14.dp else 6.dp)
                 val weekday = remember(point.dayStartMillis) { Formatters.formatWeekdayShort(point.dayStartMillis) }
                 val dayNum = remember(point.dayStartMillis) { Formatters.formatDayOfMonth(point.dayStartMillis) }
 
@@ -718,61 +700,45 @@ private fun FoodiCircularRateCard(
     modifier: Modifier = Modifier
 ) {
     val semanticColors = LocalShiftPulseColors.current
-    val trackColor = semanticColors.subtleBorder
-    val animatedProgress by animateFloatAsState(
-        targetValue = (percentage.coerceIn(0, 100) / 100f),
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "ring_progress"
-    )
+    val clampedPercent = percentage.coerceIn(0, 100)
 
     Surface(
         color = semanticColors.cardElevated,
-        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, semanticColors.subtleBorder),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier.size(56.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = 6.dp.toPx()
-                    drawArc(
-                        color = trackColor,
-                        startAngle = -90f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                    )
-                    if (animatedProgress > 0f) {
-                        drawArc(
-                            color = ringColor,
-                            startAngle = -90f,
-                            sweepAngle = 360f * animatedProgress,
-                            useCenter = false,
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-                        )
-                    }
-                }
                 Text(
-                    text = "$percentage%",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = "$clampedPercent%",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
+            StaticProgressBar(
+                progress = clampedPercent / 100f,
+                color = ringColor,
+                trackColor = semanticColors.subtleBorder,
+                height = 6.dp
+            )
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                lineHeight = 18.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                lineHeight = 16.sp
             )
         }
     }
@@ -972,14 +938,11 @@ private fun PlatformBreakdownSection(items: List<PlatformBreakdown>) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { (item.totalCents.toFloat() / maxPlatformCents.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp)),
+                StaticProgressBar(
+                    progress = (item.totalCents.toFloat() / maxPlatformCents.toFloat()).coerceIn(0f, 1f),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = semanticColors.cardElevated
+                    trackColor = semanticColors.cardElevated,
+                    height = 6.dp
                 )
             }
         }

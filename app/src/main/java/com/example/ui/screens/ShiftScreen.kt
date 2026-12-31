@@ -44,7 +44,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -256,14 +255,8 @@ private fun ActiveShiftHeroCard(
     val nowMillisState = produceState(initialValue = System.currentTimeMillis(), summary.shift.id) {
         while (true) {
             value = System.currentTimeMillis()
-            delay(1000L)
+            delay(60_000L)
         }
-    }
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
-        Brush.verticalGradient(
-            colors = listOf(semanticColors.headerOrangeDeep, primaryColor)
-        )
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
@@ -271,7 +264,7 @@ private fun ActiveShiftHeroCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(106.dp)
-                .background(headerBrush)
+                .background(semanticColors.headerOrangeDeep)
         )
 
         Card(
@@ -403,7 +396,8 @@ private fun ActiveShiftHeroCard(
                 ) {
                     Button(
                         onClick = onAddOrder,
-                        shape = RoundedCornerShape(26.dp),
+                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
@@ -448,7 +442,7 @@ private fun LiveTimerText(
 ) {
     val elapsedMs = (nowMillisState.value - startedAtMillis).coerceAtLeast(0L)
     Text(
-        text = Formatters.formatTimerHms(elapsedMs),
+        text = Formatters.formatDurationCompact(elapsedMs),
         style = TabularMetricStyle,
         color = MaterialTheme.colorScheme.onSurface
     )
@@ -486,19 +480,13 @@ private fun IdleShiftHeroCard(
     onRecallLastEndedShift: (ShiftSummary) -> Unit
 ) {
     val semanticColors = LocalShiftPulseColors.current
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val headerBrush = remember(semanticColors.headerOrangeDeep, primaryColor) {
-        Brush.verticalGradient(
-            colors = listOf(semanticColors.headerOrangeDeep, primaryColor)
-        )
-    }
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(92.dp)
-                .background(headerBrush)
+                .background(semanticColors.headerOrangeDeep)
         )
 
         Card(
@@ -555,7 +543,8 @@ private fun IdleShiftHeroCard(
 
                 Button(
                     onClick = onStartShift,
-                    shape = RoundedCornerShape(26.dp),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)

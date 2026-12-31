@@ -42,7 +42,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -53,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -79,11 +77,11 @@ import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
 import com.example.ui.components.KpiTile
 import com.example.ui.components.PlatformBadge
+import com.example.ui.components.StaticProgressBar
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularMetricStyle
 import com.example.ui.theme.TabularSmallStyle
 import com.example.viewmodel.ShiftPulseDashboardData
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -111,11 +109,8 @@ fun QuestsScreen(
     }
     var showDayPicker by remember { mutableStateOf(false) }
 
-    val nowMillis by produceState(initialValue = System.currentTimeMillis()) {
-        while (true) {
-            value = System.currentTimeMillis()
-            delay(30_000L)
-        }
+    val nowMillis = remember(selectedDayMillis, data.orders.size) {
+        System.currentTimeMillis()
     }
 
     val selectedDayKey = remember(selectedDayMillis) {
@@ -481,20 +476,16 @@ fun QuestsScreen(
                         )
                     }
 
-                    LinearProgressIndicator(
-                        progress = {
-                            if (dailyEval.unlockedBonusCents > 0L) {
-                                (dailyEval.unlockedBonusCents.toFloat() / maxTierBonusCents.toFloat()).coerceIn(0f, 1f)
-                            } else {
-                                goalProgressFraction.coerceAtLeast(if (dayDrops > 0) 0.05f else 0f)
-                            }
+                    StaticProgressBar(
+                        progress = if (dailyEval.unlockedBonusCents > 0L) {
+                            (dailyEval.unlockedBonusCents.toFloat() / maxTierBonusCents.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            goalProgressFraction.coerceAtLeast(if (dayDrops > 0) 0.05f else 0f)
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp)),
                         color = semanticColors.basePay,
-                        trackColor = semanticColors.subtleBorder
+                        trackColor = semanticColors.subtleBorder,
+                        height = 8.dp,
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     Row(
@@ -684,7 +675,7 @@ fun QuestsScreen(
                                 onInspectDay = {
                                     if (questDayMillis != null) {
                                         selectedDayMillis = questDayMillis
-                                        scope.launch { listState.animateScrollToItem(0) }
+                                        scope.launch { listState.scrollToItem(0) }
                                     }
                                 },
                                 onDelete = { onDeleteQuest(quest) }
@@ -1059,14 +1050,12 @@ private fun QuestCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { quest.progressFraction },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(4.dp)),
+                StaticProgressBar(
+                    progress = quest.progressFraction,
                     color = if (isClaimed) semanticColors.basePay else MaterialTheme.colorScheme.primary,
-                    trackColor = semanticColors.cardElevated
+                    trackColor = semanticColors.cardElevated,
+                    height = 7.dp,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 

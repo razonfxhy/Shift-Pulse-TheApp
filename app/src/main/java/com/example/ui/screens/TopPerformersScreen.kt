@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,7 +37,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -69,6 +67,7 @@ import com.example.model.TopDayPerformance
 import com.example.model.TopRestaurantStats
 import com.example.ui.components.EmptyShiftCard
 import com.example.ui.components.FoodiSectionDivider
+import com.example.ui.components.StaticProgressBar
 import com.example.ui.components.PlatformBadge
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularMetricStyle
@@ -192,14 +191,8 @@ fun TopPerformersScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        val allTimeBg by animateColorAsState(
-                            targetValue = if (isAllTime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft,
-                            label = "top_all_time_bg"
-                        )
-                        val specificBg by animateColorAsState(
-                            targetValue = if (!isAllTime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft,
-                            label = "top_specific_bg"
-                        )
+                        val allTimeBg = if (isAllTime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft
+                        val specificBg = if (!isAllTime) MaterialTheme.colorScheme.primary else semanticColors.peachSoft
                         Button(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1035,14 +1028,11 @@ private fun TopDayPerformanceCard(
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+            StaticProgressBar(
+                progress = progressFraction,
                 color = barColor,
-                trackColor = semanticColors.cardElevated
+                trackColor = semanticColors.cardElevated,
+                height = 6.dp
             )
 
             Row(
@@ -1217,14 +1207,11 @@ private fun TopRestaurantCard(
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp)),
+            StaticProgressBar(
+                progress = progressFraction,
                 color = barColor,
-                trackColor = semanticColors.cardElevated
+                trackColor = semanticColors.cardElevated,
+                height = 6.dp
             )
 
             Row(

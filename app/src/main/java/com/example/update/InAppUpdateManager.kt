@@ -28,7 +28,6 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -50,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.ui.components.StaticProgressBar
 import com.example.ui.theme.LocalShiftPulseColors
 import com.example.ui.theme.TabularSmallStyle
 import kotlinx.coroutines.CancellationException
@@ -559,11 +559,13 @@ fun InAppUpdateCoordinator() {
                 },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        LinearProgressIndicator(
-                            progress = { (current.progressPercent / 100f).coerceIn(0f, 1f) },
+                        StaticProgressBar(
+                            progress = (current.progressPercent / 100f).coerceIn(0f, 1f),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                            height = 6.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
                                 .testTag("update_download_progress")
                         )
                         Row(
